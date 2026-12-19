@@ -1,0 +1,44 @@
+#!/bin/sh
+# aok-wl-compositor — run a compositor under the aok-wl session environment.
+#
+# Installed as a bridge for AOK-Workstation: AOK's start-wayland.sh starts the
+# compositor by name on PATH (labwc, sway, wayfire). With a symlink
+# <prefix>/bin/labwc -> aok-wl-compositor, that start goes through the
+# installed aok-wl-session instead: renderer environment, accelerator preloads
+# and the ready marker come from the framework, and the real compositor (found
+# on PATH past this wrapper's directory) replaces this process.
+#
+# AOK_WL_BRIDGE_OFF=1 skips the session and runs the real compositor directly.
+# Called directly the first argument names the compositor:
+#   aok-wl-compositor labwc -m
+set -u
+_self=${0##*/}
+if [ "$_self" = aok-wl-compositor ]; then
+    [ $# -ge 1 ] || { echo "usage: aok-wl-compositor NAME [ARGS...]" >&2; exit 2; }
+    _self=$1; shift
+fi
+_here=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+
+if [ "${AOK_WL_BRIDGE_OFF:-0}" = 1 ]; then
+    # bridge off: run the real compositor, skipping this directory
+    _oldifs=$IFS; IFS=:; set -f
+    for _d in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do
+        [ -n "$_d" ] || _d=.
+        [ "$_d" = "$_here" ] && continue
+        if [ -f "$_d/$_self" ] && [ -x "$_d/$_self" ]; then
+            IFS=$_oldifs; set +f
+            exec "$_d/$_self" "$@"
+        fi
+    done
+    IFS=$_oldifs; set +f
+    echo "aok-wl-compositor: AOK_WL_BRIDGE_OFF=1 and no real $_self on PATH" >&2
+    exit 127
+fi
+
+for _s in "$_here/aok-wl-session" "$_here/../bin/aok-wl-session"; do
+    if [ -x "$_s" ]; then
+        exec "$_s" --compositor "$_self" -- "$@"
+    fi
+done
+echo "aok-wl-compositor: aok-wl-session not found beside $0" >&2
+exit 1

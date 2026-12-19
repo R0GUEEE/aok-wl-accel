@@ -31,11 +31,20 @@ aokwl_session_setup() {
         export LIBGL_ALWAYS_SOFTWARE=1
     fi
 
-    # preload the accelerator objects when they exist; never fail a session on a missing one
+    # preload the accelerator objects when they exist; never fail a session on
+    # a missing one. A shim already in LD_PRELOAD (AOK's bundled libish-*.so,
+    # or ours from an enclosing session) is not added a second time: two
+    # interposers of pixman/wl_proxy in one process only duplicate the work.
     _pre=""
-    for _so in libaok-wl-release-guard.so libaok-pixman.so; do
-        [ -f "$AOK_WL_LIBDIR/$_so" ] && _pre="${_pre:+$_pre:}$AOK_WL_LIBDIR/$_so"
-    done
+    case ":${LD_PRELOAD:-}:" in
+        *ish-wl-release-guard*|*aok-wl-release-guard*) ;;
+        *) [ -f "$AOK_WL_LIBDIR/libaok-wl-release-guard.so" ] && _pre="$_pre:$AOK_WL_LIBDIR/libaok-wl-release-guard.so" ;;
+    esac
+    case ":${LD_PRELOAD:-}:" in
+        *ish-pixman*|*aok-pixman*) ;;
+        *) [ -f "$AOK_WL_LIBDIR/libaok-pixman.so" ] && _pre="$_pre:$AOK_WL_LIBDIR/libaok-pixman.so" ;;
+    esac
+    _pre=${_pre#:}
     if [ -n "$_pre" ] && [ "${AOK_WL_DISABLE_SHIMS:-0}" != 1 ]; then
         export LD_PRELOAD="$_pre${LD_PRELOAD:+:$LD_PRELOAD}"
     fi

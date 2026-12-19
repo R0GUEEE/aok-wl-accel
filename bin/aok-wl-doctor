@@ -29,6 +29,9 @@ STATE=$LIBDIR/install-state
 DISTRO=$(sed -n 's/^DISTRO=//p' "$STATE" 2>/dev/null || echo unknown)
 TARCH=$(sed -n 's/^ARCH=//p' "$STATE" 2>/dev/null || echo unknown)
 TLIBC=$(sed -n 's/^LIBC=//p' "$STATE" 2>/dev/null || echo unknown)
+# AOK bridge: wrappers are plain names, patched files are root-relative paths
+BRIDGE_W=$(sed -n 's/^WRAPPER=//p' "$LIBDIR/aok-bridge.state" 2>/dev/null | tr '\n' ' '); BRIDGE_W=${BRIDGE_W% }
+BRIDGE_P=$(sed -n 's/^PATCHED=//p' "$LIBDIR/aok-bridge.state" 2>/dev/null | tr '\n' ' '); BRIDGE_P=${BRIDGE_P% }
 
 if [ "$JSON" = 1 ]; then
     cat <<JSON
@@ -45,7 +48,9 @@ if [ "$JSON" = 1 ]; then
   "render_node": "$DRI",
   "compositor": "$COMPOSITOR",
   "gpu_probe": "$PROBE",
-  "renderer": "$RENDERER"
+  "renderer": "$RENDERER",
+  "bridge_wrappers": "$BRIDGE_W",
+  "bridge_patched": "$BRIDGE_P"
 }
 JSON
     exit 0
@@ -61,3 +66,4 @@ echo "  render node   : $DRI (/dev/dri/renderD128)"
 echo "  compositor    : $COMPOSITOR"
 echo "  gpu probe     : $PROBE"
 echo "  renderer      : $RENDERER"
+echo "  bridge        : wrappers=[${BRIDGE_W}] patched=[${BRIDGE_P}]"

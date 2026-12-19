@@ -11,6 +11,7 @@ DRY_RUN=${AOK_WL_DRY_RUN:-0}
 QUIET=0
 SHOW_LIST=0
 APP_DIR=""
+BRIDGE=auto
 
 usage() {
     sed -n '2,31p' "$0" | sed -e 's/^# \{0,1\}//'
@@ -30,6 +31,8 @@ while [ $# -gt 0 ]; do
         --shims-only)  DO_PACKAGES=0; shift ;;
         --no-shims)    DO_SHIMS=0; shift ;;
         --force)       FORCE=1; shift ;;
+        --aok-bridge)  BRIDGE=1; shift ;;
+        --no-bridge)   BRIDGE=0; shift ;;
         --uninstall)   UNINSTALL=1; shift ;;
         --dry-run)     DRY_RUN=1; shift ;;
         --quiet)       QUIET=1; shift ;;
@@ -46,15 +49,18 @@ fi
 
 if [ "$SHOW_LIST" = 1 ]; then
     echo "aok-wl-accel standalone installer — embedded files:"
-    echo "  runtime:  setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh"
-    echo "  launchers: aok-wl-session aok-wl-doctor"
+    echo "  runtime:  setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh"
+    echo "  launchers: aok-wl-session aok-wl-doctor aok-wl-compositor"
     echo "  sources:  pixman_shim.c pixman.h pixman-version.h wl_release_guard.c"
     echo "  licence:  LICENSE"
     echo "installed layout (default prefix /usr/local):"
     echo "  <root>/usr/local/lib/aok-wl/        runtime scripts + libaok-*.so"
-    echo "  <root>/usr/local/bin/               aok-wl-session, aok-wl-doctor"
-    echo "  <root>/etc/profile.d/aok-wl.sh      AOK_WL_LIBDIR for login shells"
+    echo "  <root>/usr/local/bin/               aok-wl-session, aok-wl-doctor, [aok-wl-compositor]"
     echo "  <root>/etc/aok-wl-accel/            marker + manifest of installed files"
+    echo "AOK bridge (--aok-bridge, or auto on an AOK root): <prefix>/bin/{labwc,sway,wayfire}"
+    echo "  symlinks to aok-wl-compositor; a rootfs start-wayland.sh is patched in place"
+    echo "  (original kept as .aokwl-orig; --uninstall restores it)"
+    echo "  <root>/etc/profile.d/aok-wl.sh      AOK_WL_LIBDIR for login shells"
     exit 0
 fi
 
@@ -100,8 +106,11 @@ note "prefix: $PREFIX_OPT  runtime: $WL_DIR"
 # --- uninstall -----------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
     log "removing aok-wl-accel from $ROOTFS"
-    [ "$DRY_RUN" = 1 ] && { note "would remove $WL_DIR, $WL_BIN/aok-wl-session, $WL_BIN/aok-wl-doctor, $WL_PROFILE"; exit 0; }
-    # manifest first (exact files), then the known paths for older installs
+    [ "$DRY_RUN" = 1 ] && { note "would remove $WL_DIR, $WL_BIN/aok-wl-session, $WL_BIN/aok-wl-doctor, $WL_PROFILE, bridge wrappers"; exit 0; }
+    # the bridge first: it restores any patched start-wayland.sh and needs its
+    # state file, which the manifest deletion would remove
+    aokwl_bridge_remove "$ROOTFS"
+    # manifest next (exact files), then the known paths for older installs
     if [ -f "$WL_MARKER/manifest" ]; then
         while IFS= read -r _f; do
             [ -n "$_f" ] && rm -f "$_f"
@@ -136,11 +145,32 @@ else
     trap 'rm -rf "$AOKWL_PAYLOAD_DIR"' EXIT INT TERM
     aokwl_payload_extract || die "embedded payload is damaged; re-download the script"
     # the runtime scripts go into the install tree
-    for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh; do
+    for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh; do
         install -m 0644 "$AOKWL_PAYLOAD_DIR/$_f" "$WL_DIR/$_f"
     done
     install -m 0755 "$AOKWL_PAYLOAD_DIR/aok-wl-session" "$WL_BIN/aok-wl-session"
     install -m 0755 "$AOKWL_PAYLOAD_DIR/aok-wl-doctor" "$WL_BIN/aok-wl-doctor"
+fi
+
+# --- 3b. AOK bridge ------------------------------------------------------------
+if [ "$DRY_RUN" != 1 ]; then
+    if [ "$BRIDGE" = auto ]; then
+        if _why=$(aokwl_is_aok_root "$ROOTFS"); then
+            BRIDGE=1; note "AOK root detected ($_why): installing the AOK bridge"
+        elif [ -n "$(aokwl_find_startwayland "$ROOTFS")" ]; then
+            BRIDGE=1; note "rootfs start-wayland.sh found: installing the AOK bridge"
+        else
+            BRIDGE=0
+        fi
+    fi
+    if [ "$BRIDGE" = 1 ]; then
+        aokwl_bridge_install "$ROOTFS" "$AOKWL_PAYLOAD_DIR/aok-wl-compositor" \
+            || warn "AOK bridge did not install completely"
+    else
+        rm -f "$WL_DIR/aok-bridge.state" "$WL_BIN/aok-wl-compositor"
+    fi
+elif [ "$BRIDGE" = 1 ]; then
+    note "would install the AOK bridge (compositor wrappers, start-wayland.sh patch)"
 fi
 
 # --- 3. accelerator objects ----------------------------------------------------
@@ -187,13 +217,18 @@ if [ "$DRY_RUN" != 1 ]; then
     {
         echo "$WL_BIN/aok-wl-session"
         echo "$WL_BIN/aok-wl-doctor"
-        for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh \
-                  libaok-pixman.so libaok-wl-release-guard.so install-state; do
+        echo "$WL_BIN/aok-wl-compositor"
+        for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh \
+                  libaok-pixman.so libaok-wl-release-guard.so install-state aok-bridge.state; do
             echo "$WL_DIR/$_f"
+        done
+        [ -f "$WL_DIR/aok-bridge.state" ] && sed -n 's/^WRAPPER=//p' "$WL_DIR/aok-bridge.state" | while IFS= read -r _w; do
+            echo "$WL_BIN/$_w"
         done
         echo "$WL_SHARE/LICENSE"; echo "$WL_SHARE/PROVENANCE"
         echo "$WL_PROFILE"
     } > "$WL_MARKER/manifest"
+
 fi
 
 log "done"

@@ -70,3 +70,56 @@ Two target shapes:
 
 `--uninstall` removes the files listed in the manifest and the known
 directories; package-manager installs (labwc, Mesa, ...) are left alone.
+
+
+## AOK bridge (`lib/bridge.sh`, `bin/aok-wl-compositor`)
+
+AOK-Workstation's desktop start is `/AOK/tools/start-wayland.sh`, served by
+the app's read-only aokfs and not present in the rootfs, so a rootfs-side
+installer cannot edit the script the app actually runs. The bridge hooks the
+two places AOK does leave open:
+
+1. **PATH wrapper.** `start_compositor()` spawns `$COMPOSITOR_CMD` split on
+   spaces (`labwc`, `labwc --config-dir ...` for Xfce, `sway`, `wayfire -c ...`).
+   The session PATH is `/AOK/persist/bin:/usr/local/sbin:/usr/local/bin:...`,
+   so symlinks `<prefix>/bin/{labwc,sway,wayfire} -> aok-wl-compositor`
+   intercept the launch without touching AOK's desktop choice: `AOK_DESKTOP`
+   stays `labwc`, so seeding, menu, panel and wl-present logic run as before.
+   `aok-wl-compositor` resolves the real binary on PATH skipping its own
+   directory (via `aokwl_find_program`), or execs
+   `<prefix>/bin/aok-wl-session --compositor NAME -- ARGS`.
+   `aok-wl-session` itself skips its own directory when resolving a bare
+   compositor name, so it can never recurse into the wrapper.
+
+2. **Rootfs copy patch.** When a rootfs carries its own `start-wayland.sh`
+   (candidate paths in `aokwl_find_startwayland`), `aokwl_bridge_patch_file`
+   inserts a sentinel block after the exact line `set -- $COMPOSITOR_CMD`
+   (whitespace-normalised compare, indentation preserved):
+
+   ```sh
+   # >>> aok-wl-accel bridge >>>
+   if [ -x "<prefix>/bin/aok-wl-session" ] && [ "${AOK_WL_BRIDGE_OFF:-0}" != 1 ]; then
+       _aokwl_prog=${1:-labwc}
+       [ $# -gt 0 ] && shift
+       set -- "<prefix>/bin/aok-wl-session" --compositor "${_aokwl_prog##*/}" -- "$@"
+   fi
+   # <<< aok-wl-accel bridge <<<
+   ```
+
+   Detection and rewrite happen in one awk pass (GNU grep on this iSH fakefs
+   has hung on files/pipes, busybox/gawk/mawk all run the awk). The original
+   is copied to `<file>.aokwl-orig` before the first patch; state lines
+   `PATCHED=<root-relative path>` let `--uninstall` restore it, or strip the
+   sentinel block if the backup is gone. The patch is idempotent (exit 4 =
+   already patched) and an unrelated `start-wayland.sh` without the anchor
+   line is left alone with a warning.
+
+Session setup de-duplicates preloads: `aokwl_session_setup` adds
+`libaok-wl-release-guard.so` / `libaok-pixman.so` only when `LD_PRELOAD` does
+not already contain a guard (`ish-wl-release-guard`/`aok-wl-release-guard`)
+or pixman interposer (`ish-pixman`/`aok-pixman`), since AOK preloads its own
+`libish-*.so` copies in the same session.
+
+State: `<prefix>/lib/aok-wl/aok-bridge.state` (`WRAPPER=<name>`,
+`PATCHED=<path>`). Manifest and doctor read it. `AOK_WL_BRIDGE_OFF=1`
+disables both halves at runtime.

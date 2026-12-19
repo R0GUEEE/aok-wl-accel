@@ -21,6 +21,13 @@
 #   --no-packages     do not run the root's package manager
 #   --shims-only      install only the accelerators + runtime, not the stack
 #   --no-shims        skip building the accelerator objects
+#   --aok-bridge      install the AOK bridge even if the rootfs is not marked as
+#                     an AOK root: compositor wrappers (labwc/sway/wayfire ->
+#                     aok-wl-compositor -> aok-wl-session) and a patch to a
+#                     rootfs copy of start-wayland.sh so AOK's desktop start
+#                     runs through the installed aok-wl-session
+#   --no-bridge       do not install the AOK bridge (auto: when the rootfs has
+#                     /AOK/tools, /etc/aok-*, or a start-wayland.sh)
 #   --force           rebuild shims even when present, reinstall packages
 #   --uninstall       remove everything this script installed into the root
 #   --dry-run         print what would happen

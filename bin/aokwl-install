@@ -7,6 +7,7 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 . "$HERE/lib/packages.sh"
 . "$HERE/lib/accelerate.sh"
 . "$HERE/lib/session.sh"
+. "$HERE/lib/bridge.sh"
 AOKWL_SRC_DIR=$HERE/src
 
 ROOTFS=${AOK_WL_ROOTFS:-}
@@ -14,16 +15,25 @@ DO_PACKAGES=1
 DO_SHIMS=1
 UNINSTALL=0
 FORCE=0
+BRIDGE=auto
+PREFIX_OPT=""
+QUIET=0
 RC_DIR=/etc/aok-wl-accel
 
 usage() {
     cat <<EOF
-usage: aokwl-install [--rootfs DIR] [--arch ARCH] [--no-packages] [--no-shims] [--force] [--uninstall]
+usage: aokwl-install [--rootfs DIR] [--prefix DIR] [--arch ARCH] [--no-packages] [--no-shims] [--aok-bridge|--no-bridge] [--force] [--uninstall]
   --rootfs DIR    rootfs image to modify (default: current root /)
+  --prefix DIR    prefix inside the root for bin/lib/share (default /usr/local)
   --arch ARCH     override detected architecture (aarch64|x86_64|i386|riscv64)
   --no-packages   skip installing the Wayland stack through the root's package manager
   --no-shims      skip building/installing the accelerator objects
+  --aok-bridge    install the AOK bridge (compositor wrappers, start-wayland.sh)
+                  even if the rootfs does not look like an AOK root
+  --no-bridge     do not install the AOK bridge
+  --force         rebuild shims and reinstall
   --uninstall     remove installed files
+  --quiet         less output
 EOF
 }
 
@@ -31,25 +41,34 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --rootfs) ROOTFS=$2; shift 2 ;;
         --rootfs=*) ROOTFS=${1#*=}; shift ;;
+        --prefix) PREFIX_OPT=$2; shift 2 ;;
+        --prefix=*) PREFIX_OPT=${1#*=}; shift ;;
         --arch) ARCH_OVERRIDE=$2; shift 2 ;;
         --no-packages) DO_PACKAGES=0; shift ;;
         --no-shims) DO_SHIMS=0; shift ;;
         --force) FORCE=1; shift ;;
+        --aok-bridge) BRIDGE=1; shift ;;
+        --no-bridge) BRIDGE=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
+        --quiet) QUIET=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
+[ "$QUIET" = 1 ] && { log() { :; }; note() { :; }; }
+
 [ -n "$ROOTFS" ] || ROOTFS=/
 [ -d "$ROOTFS" ] || die "no such rootfs directory: $ROOTFS"
+[ -n "$PREFIX_OPT" ] && AOK_WL_PREFIX=$PREFIX_OPT
 aok_wl_paths "$ROOTFS"
 
 if [ "$UNINSTALL" = 1 ]; then
     log "removing aok-wl-accel from $ROOTFS"
+    aokwl_bridge_remove "$ROOTFS"
     rm -f "$WL_DIR"/libaok-pixman.so "$WL_DIR"/libaok-wl-release-guard.so \
           "$WL_DIR"/install-state "$WL_DIR"/*.sh "$WL_BIN"/aok-wl-session "$WL_BIN"/aok-wl-doctor \
-          "$WL_PROFILE"
+          "$WL_BIN"/aok-wl-compositor "$WL_DIR"/aok-bridge.state "$WL_PROFILE"
     rm -rf "$WL_DIR"/src
     rm -rf "$WL_DIR"/state "$WL_SHARE" "$WL_MARKER"
     [ -d "$TARGET_ROOT$RC_DIR" ] && rm -rf "$TARGET_ROOT$RC_DIR"
@@ -93,7 +112,7 @@ fi
 # 3. session launcher + doctor + the shell runtime they source, copied under $PREFIX/lib/aok-wl
 install -m 0755 "$HERE/bin/aok-wl-session" "$WL_BIN/aok-wl-session"
 install -m 0755 "$HERE/bin/aok-wl-doctor" "$WL_BIN/aok-wl-doctor"
-for _f in common detect packages accelerate session setup; do
+for _f in common detect packages accelerate session setup bridge; do
     install -m 0644 "$HERE/lib/$_f.sh" "$WL_DIR/$_f.sh"
 done
 cat > "$WL_PROFILE" <<'PROF'
@@ -101,12 +120,34 @@ cat > "$WL_PROFILE" <<'PROF'
 [ -d /usr/local/lib/aok-wl ] && AOK_WL_LIBDIR=/usr/local/lib/aok-wl && export AOK_WL_LIBDIR
 PROF
 [ -e "$WL_PROFILE" ] || warn "could not write $WL_PROFILE"
+
+# 3b. AOK bridge: route AOK's desktop start through the installed aok-wl-session
+if [ "$BRIDGE" = auto ]; then
+    if _why=$(aokwl_is_aok_root "$ROOTFS"); then
+        BRIDGE=1; note "AOK root detected ($_why): installing the AOK bridge"
+    elif [ -n "$(aokwl_find_startwayland "$ROOTFS")" ]; then
+        BRIDGE=1; note "rootfs start-wayland.sh found: installing the AOK bridge"
+    else
+        BRIDGE=0
+    fi
+fi
+if [ "$BRIDGE" != 1 ]; then
+    rm -f "$WL_DIR/aok-bridge.state" "$WL_BIN/aok-wl-compositor"
+fi
+if [ "$BRIDGE" = 1 ]; then
+    aokwl_bridge_install "$ROOTFS" "$HERE/bin/aok-wl-compositor" \
+        || warn "AOK bridge did not install completely"
+fi
 {
     echo "$WL_BIN/aok-wl-session"
     echo "$WL_BIN/aok-wl-doctor"
-    for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh \
-              libaok-pixman.so libaok-wl-release-guard.so install-state; do
+    echo "$WL_BIN/aok-wl-compositor"
+    for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh \
+              libaok-pixman.so libaok-wl-release-guard.so install-state aok-bridge.state; do
         echo "$WL_DIR/$_f"
+    done
+    [ -f "$WL_DIR/aok-bridge.state" ] && sed -n 's/^WRAPPER=//p' "$WL_DIR/aok-bridge.state" | while IFS= read -r _w; do
+        echo "$WL_BIN/$_w"
     done
     echo "$WL_SHARE/LICENSE"; echo "$WL_SHARE/PROVENANCE"
     echo "$WL_PROFILE"

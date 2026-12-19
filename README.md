@@ -27,7 +27,9 @@ sh aokwl-install.sh --list                                 # what is embedded
 
 Options: `--prefix DIR` (default `/usr/local`, layout `<prefix>/lib/aok-wl`,
 `<prefix>/bin`), `--arch aarch64|x86_64|i386|riscv64`, `--no-packages`,
-`--shims-only`, `--no-shims`, `--force`, `--dry-run`, `--quiet`, `--uninstall`.
+`--shims-only`, `--no-shims`, `--aok-bridge`/`--no-bridge`, `--force`,
+`--dry-run`, `--quiet`, `--uninstall`. The repo installer `bin/aokwl-install`
+takes the same options (without `--dry-run`/`--list`).
 
 **Existing application directory.** With `--app DIR` (or any tree that has
 `bin/`, `lib/`, `usr/` or `lib64/` but no `etc/`) the framework is installed
@@ -79,9 +81,9 @@ What it installs into the rootfs:
 | `/usr/local/lib/aok-wl/libaok-pixman.so` | LD_PRELOAD pixman accelerator shim (`ISH_SYS_PIXOP`) |
 | `/usr/local/lib/aok-wl/libaok-wl-release-guard.so` | wlroots duplicate shm-buffer release guard |
 | `/usr/local/bin/aok-wl-session` | compositor launcher: wayland display, session bus, GPU probe and software fallback |
-| `/usr/local/bin/aok-wl-present` | client-side frame/input bridge to the AOK display channel |
-| `/usr/local/bin/aok-wl-doctor` | reports stack state, GPU probe, shim availability |
-| `/etc/profile.d/aok-wl.sh` | PATH/LD_PRELOAD for interactive shells |
+| `/usr/local/bin/aok-wl-doctor` | reports stack state, GPU probe, shim availability, bridge state |
+| `/usr/local/bin/aok-wl-compositor` | bridge launcher: a compositor under the session env (AOK bridge only) |
+| `/etc/profile.d/aok-wl.sh` | `AOK_WL_LIBDIR` for login shells |
 | `/usr/local/share/aok-wl/` | licence and provenance |
 
 ## Runtime
@@ -97,20 +99,59 @@ the compositor with the AOK env (`WLR_RENDERER`, `LD_PRELOAD`), and starts
 the AOK display channel instead of VNC. The same script runs under a normal
 distro session: with no AOK present it degrades to a plain compositor launch.
 
+## AOK bridge
+
+AOK-Workstation runs its desktop from `/AOK/tools/start-wayland.sh`, which
+lives in the app's read-only filesystem, not in the rootfs. The bridge routes
+that start through the installed `aok-wl-session` from the rootfs side:
+
+- **Compositor wrappers** — `<prefix>/bin/aok-wl-compositor` and symlinks
+  `labwc`, `sway`, `wayfire` (only where that compositor is installed) in
+  `<prefix>/bin`. AOK starts the compositor by name on PATH and
+  `/usr/local/bin` comes before `/usr/bin` in the session PATH, so the wrapper
+  runs `aok-wl-session --compositor <name> -- "$@"`, which exports the
+  renderer/accelerator environment and execs the real binary (found past the
+  wrapper directory). AOK's own desktop choice, seeding, panel and `wl-present`
+  logic are untouched.
+- **start-wayland.sh patch** — if the rootfs carries a copy of
+  `start-wayland.sh` (any of `/AOK/tools`, `/usr/local/bin`,
+  `/usr/local/share/aok/tools`, `/usr/local/lib/aok/tools`, `/opt/AOK/tools`,
+  `/usr/share/aok/tools`), the line `set -- $COMPOSITOR_CMD` in
+  `start_compositor()` is wrapped so the spawn is
+  `<prefix>/bin/aok-wl-session --compositor <name> -- <argv>` — it works even
+  with `--prefix /opt/x`, whose bin directory is not on AOK's session PATH.
+  The original is kept as `<file>.aokwl-orig`; `--uninstall` restores it byte
+  for byte.
+- **Auto-detection** — enabled when the rootfs has `/AOK/tools`, any
+  `/etc/aok-*` marker (`aok-desktop.conf`, `aok-binds`, `aok-companion-root`,
+  `aok-wayland-root`, `aok-locale`, `aok-gpu.conf`, `aok-games.conf`), or a
+  `start-wayland.sh` copy. `--aok-bridge` forces it, `--no-bridge` disables it.
+- `AOK_WL_BRIDGE_OFF=1` in the session environment makes both the wrapper and
+  the patched script stand aside and run AOK's stock command.
+- `aok-wl-doctor --json` reports `bridge_wrappers` and `bridge_patched`;
+  state lives in `<prefix>/lib/aok-wl/aok-bridge.state`.
+
+Shims already in `LD_PRELOAD` (AOK's own `libish-pixman.so`,
+`libish-wl-release-guard.so`) are not added a second time by the session.
+
 ## Layout
 
 ```
-lib/common.sh        libc/arch detection, logging, path helpers
+lib/common.sh        logging, arch/libc helpers, program lookup
 lib/detect.sh        rootfs inspection: distro, arch, libc, package manager
 lib/packages.sh      per-distro package sets and install commands
 lib/accelerate.sh    shim build/install, GPU probe, renderer selection
 lib/session.sh       compositor env construction and launch
+lib/bridge.sh        AOK bridge: wrappers, start-wayland.sh patch, state
 bin/aokwl-install    installer/uninstaller
-bin/aok-wl-session   session launcher
+bin/aok-wl-session   session launcher (--compositor NAME [-- ARGS...])
+bin/aok-wl-compositor  bridge launcher (symlinked as labwc/sway/wayfire)
 bin/aok-wl-doctor    diagnostics
 src/pixman_shim.c    portable pixman interposer (accelerator when present, pass-through otherwise)
 src/wl_release_guard.c  libwayland-client release guard
-tests/               shell test suite (no network, no root required)
+tools/               standalone installer builder and body
+dist/aokwl-install.sh  generated single-file installer
+tests/               shell test suite (no network; chroot parts need root + busybox)
 ```
 
 The pixman shim falls back to pass-through whenever `ISH_SYS_PIXOP` is

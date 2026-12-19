@@ -7,6 +7,33 @@ aokwl_dir() {
     ( CDPATH='' cd -- "$(dirname -- "$1")" && pwd )
 }
 
+# aokwl_find_program NAME [SKIPDIR...] : first executable NAME on PATH whose
+# directory is none of SKIPDIR (absolute). Used to find the real compositor
+# behind a bridge wrapper installed beside aok-wl-session.
+aokwl_find_program() {
+    _fp_name=$1; shift
+    _fp_oldifs=$IFS
+    IFS=:
+    set -f
+    for _fp_d in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do
+        [ -n "$_fp_d" ] || _fp_d=.
+        _fp_p=$_fp_d/$_fp_name
+        if [ -f "$_fp_p" ] && [ -x "$_fp_p" ]; then
+            _fp_skip=0
+            for _fp_s in "$@"; do
+                [ "$(aokwl_dir "$_fp_p" 2>/dev/null)" = "$_fp_s" ] && _fp_skip=1
+            done
+            if [ "$_fp_skip" = 0 ]; then
+                IFS=$_fp_oldifs; set +f
+                printf '%s\n' "$_fp_p"
+                return 0
+            fi
+        fi
+    done
+    IFS=$_fp_oldifs; set +f
+    return 1
+}
+
 log()  { printf '\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*" >&2; }
 note() { printf '    %s\n' "$*" >&2; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }

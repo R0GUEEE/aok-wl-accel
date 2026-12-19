@@ -23,7 +23,7 @@ jobs:
       - name: shellcheck
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q shellcheck
-          shellcheck -S warning -x bin/aokwl-install bin/aok-wl-session bin/aok-wl-doctor lib/*.sh tools/build-installer.sh tests/*.sh tests/fixtures/*.sh
+          shellcheck -S warning -x bin/aokwl-install bin/aok-wl-session bin/aok-wl-doctor bin/aok-wl-compositor lib/*.sh tools/build-installer.sh tests/*.sh tests/fixtures/*.sh
           sh tools/build-installer.sh /tmp/built-installer.sh
           cmp /tmp/built-installer.sh dist/aokwl-install.sh
       - name: test suite

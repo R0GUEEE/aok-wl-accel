@@ -10,7 +10,7 @@ emit() {   # emit FILE : print an aokwl_emit line with FILE's base64 gzip
 }
 {
     sed -e '/^#@PAYLOAD@$/d' tools/installer.head.sh
-    for f in lib/common.sh lib/detect.sh lib/packages.sh lib/accelerate.sh lib/session.sh; do
+    for f in lib/common.sh lib/detect.sh lib/packages.sh lib/accelerate.sh lib/session.sh lib/bridge.sh; do
         printf '\n# ===== aok-wl-accel: %s =====\n' "$f"
         sed -e '/^#!/d' -e '/^# shellcheck shell=sh$/d' "$f"
     done
@@ -25,9 +25,10 @@ emit() {   # emit FILE : print an aokwl_emit line with FILE's base64 gzip
     printf '        fi\n'
     printf '    }\n'
     printf '    mkdir -p "$AOKWL_PAYLOAD_DIR" || return 1\n'
-    for f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh; do emit "lib/$f"; done
+    for f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh; do emit "lib/$f"; done
     emit bin/aok-wl-session
     emit bin/aok-wl-doctor
+    emit bin/aok-wl-compositor
     for f in src/pixman_shim.c src/pixman.h src/pixman-version.h src/wl_release_guard.c LICENSE; do emit "$f"; done
     printf '}\n'
     printf '\n# ==== MAIN ====\n'
