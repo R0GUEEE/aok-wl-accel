@@ -1,12 +1,18 @@
 #!/bin/sh
 # aok-wl-session — launch a Wayland compositor with the AOK accelerators
 set -u
+# find setup.sh before anything else is available: beside this script
+# (repo: bin/../lib/setup.sh, installed: prefix/lib/aok-wl/setup.sh), then
+# the default install locations
+_here=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 SETUP=${AOK_WL_SETUP:-}
 if [ -z "$SETUP" ]; then
-    for f in /usr/local/lib/aok-wl/setup.sh "$(aokwl_dir "$0")/lib/setup.sh"; do
+    for f in "$_here/lib/setup.sh" "$_here/../lib/aok-wl/setup.sh" \
+             "$_here/../lib/setup.sh" /usr/local/lib/aok-wl/setup.sh /usr/lib/aok-wl/setup.sh; do
         [ -r "$f" ] && SETUP=$f && break
     done
 fi
+unset _here
 [ -n "$SETUP" ] || { echo "aok-wl-session: no setup.sh found; run aokwl-install" >&2; exit 1; }
 # shellcheck disable=SC1090
 . "$SETUP"
@@ -27,15 +33,18 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$RENDERER" = auto ]; then
-    RENDERER=$(aokwl_gpu_probe "" )
-    [ "$RENDERER" = gpu ] && RENDERER=gpu || RENDERER=pixman
+    RENDERER=$(aokwl_select_renderer "" auto)
 fi
 
-USED=$(aokwl_session_setup "$RENDERER")
-log "aok-wl-session: compositor=$COMPOSITOR renderer=$USED display=$WAYLAND_DISPLAY"
+# not in a subshell: the exports must stay in this process
+aokwl_session_setup "$RENDERER" >/dev/null
+log "aok-wl-session: compositor=$COMPOSITOR renderer=$AOK_WL_RENDERER display=$WAYLAND_DISPLAY"
 
 if [ "$DRY_RUN" = 1 ]; then
-    env | grep -E '^(AOK_WL_|WLR_RENDERER|LD_PRELOAD|MESA_|LIBGL_|XDG_RUNTIME_DIR|WAYLAND_DISPLAY)' | sort
+    printf '%s\n' "AOK_WL_RENDERER=$AOK_WL_RENDERER" "WLR_RENDERER=$WLR_RENDERER" \
+        "LD_PRELOAD=${LD_PRELOAD:-}" "MESA_LOADER_DRIVER_OVERRIDE=${MESA_LOADER_DRIVER_OVERRIDE:-}" \
+        "LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" \
+        "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" "AOK_WL_LIBDIR=$AOK_WL_LIBDIR"
     exit 0
 fi
 

@@ -11,6 +11,51 @@ session launcher that speaks the AOK display channel, and platform mapping
 There is no build dependency on the AOK app or kernel headers. Arches are
 `aarch64`, `x86_64`, `i386`, `riscv64`; libcs `glibc` and `musl`.
 
+## Standalone installer (single file)
+
+`dist/aokwl-install.sh` is a self-contained installer: the runtime scripts, the
+two C sources, the launchers and the licence are embedded (base64 + gzip), so
+the file works on its own with no checkout and no network:
+
+```sh
+sh aokwl-install.sh --rootfs /path/to/unpacked-rootfs      # a rootfs image
+sh aokwl-install.sh --rootfs /                             # this root (chroot / device)
+sh aokwl-install.sh --app /path/to/existing-app-dir        # inside an app tree
+sh aokwl-install.sh --rootfs / --uninstall
+sh aokwl-install.sh --list                                 # what is embedded
+```
+
+Options: `--prefix DIR` (default `/usr/local`, layout `<prefix>/lib/aok-wl`,
+`<prefix>/bin`), `--arch aarch64|x86_64|i386|riscv64`, `--no-packages`,
+`--shims-only`, `--no-shims`, `--force`, `--dry-run`, `--quiet`, `--uninstall`.
+
+**Existing application directory.** With `--app DIR` (or any tree that has
+`bin/`, `lib/`, `usr/` or `lib64/` but no `etc/`) the framework is installed
+into the application's own tree and nothing outside it:
+
+```
+DIR/bin/aok-wl-session, DIR/bin/aok-wl-doctor
+DIR/lib/aok-wl/*.sh, DIR/lib/aok-wl/libaok-*.so, DIR/lib/aok-wl/aok-wl.sh
+DIR/lib/aok-wl-accel.marker/manifest
+DIR/share/aok-wl/LICENSE, PROVENANCE
+```
+
+No `/etc` directories are created; the profile snippet is
+`DIR/lib/aok-wl/aok-wl.sh`. `--uninstall` reads the manifest and removes
+exactly the files the installer wrote, leaving the application's own files
+(the manifest is also present for rootfs installs at `/etc/aok-wl-accel`).
+
+The script needs only a POSIX shell, `base64`, `gzip` and `install`; a C
+compiler is optional (used when the root has none and no prebuilt
+`/AOK/bundled/<libc>-<arch>` exists — then the shims are skipped with a
+warning). `--dry-run` writes nothing.
+
+Rebuild the file after changing anything in `lib/`, `bin/`, `src/`:
+
+```sh
+sh tools/build-installer.sh          # writes dist/aokwl-install.sh
+```
+
 ## Install into a rootfs
 
 ```sh

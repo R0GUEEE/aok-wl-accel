@@ -51,7 +51,7 @@ if [ "$UNINSTALL" = 1 ]; then
           "$WL_DIR"/install-state "$WL_DIR"/*.sh "$WL_BIN"/aok-wl-session "$WL_BIN"/aok-wl-doctor \
           "$WL_PROFILE"
     rm -rf "$WL_DIR"/src
-    rm -rf "$WL_DIR"/state "$WL_SHARE"
+    rm -rf "$WL_DIR"/state "$WL_SHARE" "$WL_MARKER"
     [ -d "$TARGET_ROOT$RC_DIR" ] && rm -rf "$TARGET_ROOT$RC_DIR"
     note "stack packages (labwc, foot, ...) left in place"
     exit 0
@@ -101,6 +101,16 @@ cat > "$WL_PROFILE" <<'PROF'
 [ -d /usr/local/lib/aok-wl ] && AOK_WL_LIBDIR=/usr/local/lib/aok-wl && export AOK_WL_LIBDIR
 PROF
 [ -e "$WL_PROFILE" ] || warn "could not write $WL_PROFILE"
+{
+    echo "$WL_BIN/aok-wl-session"
+    echo "$WL_BIN/aok-wl-doctor"
+    for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh \
+              libaok-pixman.so libaok-wl-release-guard.so install-state; do
+        echo "$WL_DIR/$_f"
+    done
+    echo "$WL_SHARE/LICENSE"; echo "$WL_SHARE/PROVENANCE"
+    echo "$WL_PROFILE"
+} > "$WL_MARKER/manifest"
 
 # 4. state file read by the doctor
 {

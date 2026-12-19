@@ -5,7 +5,7 @@
 # aokwl_session_setup RENDERER : export the session env; returns the renderer used
 aokwl_session_setup() {
     _r=${1:-auto}
-    AOK_WL_LIBDIR=${AOK_WL_LIBDIR:-/usr/local/lib/aok-wl}
+    : "${AOK_WL_LIBDIR:=/usr/local/lib/aok-wl}"
     _uid=$(id -u 2>/dev/null || echo 0)
     : "${XDG_RUNTIME_DIR:=/tmp/aok-wl-$_uid}"
     mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true

@@ -47,3 +47,26 @@ AOK app (kernel/native_wlpresent.c) and speaks to the host through private
 kernel descriptors; it cannot be built outside that source tree. When a
 standalone `wl-present` binary appears under `/AOK/native/`, `aok-wl-session`
 will start it with the AOK env.
+
+
+## The standalone installer
+
+`tools/build-installer.sh` concatenates the shared shell modules with the
+launchers, the C sources and the licence (gzip -9n + base64, one
+`aokwl_emit 'name' '<blob>'` line per file) and appends the installer body
+(`tools/installer.main.sh`). `dist/aokwl-install.sh` is that output; CI
+rebuilds it and fails if the committed copy differs.
+
+Two target shapes:
+
+- **rootfs** — a directory that is or looks like a Linux root (has `etc/`):
+  files under `<root><prefix>/lib/aok-wl`, launchers under
+  `<root><prefix>/bin`, a profile snippet in `<root>/etc/profile.d/aok-wl.sh`,
+  a manifest in `<root>/etc/aok-wl-accel/manifest`.
+- **application tree** — `--app DIR`, or a directory with `bin/`, `lib/`,
+  `usr/` or `lib64/` and no `etc/`: prefix defaults to `/`, nothing is
+  written to `/etc`, marker and profile snippet live under
+  `DIR/lib` beside the runtime.
+
+`--uninstall` removes the files listed in the manifest and the known
+directories; package-manager installs (labwc, Mesa, ...) are left alone.

@@ -1,8 +1,15 @@
 #!/bin/sh
 # aok-wl-doctor — report the accelerator framework's state in this root
 set -u
+_here=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 SETUP=${AOK_WL_SETUP:-}
-[ -n "$SETUP" ] || { for f in /usr/local/lib/aok-wl/setup.sh "$(aokwl_dir "$0")/lib/setup.sh"; do [ -r "$f" ] && SETUP=$f && break; done; }
+if [ -z "$SETUP" ]; then
+    for f in "$_here/lib/setup.sh" "$_here/../lib/aok-wl/setup.sh" \
+             "$_here/../lib/setup.sh" /usr/local/lib/aok-wl/setup.sh /usr/lib/aok-wl/setup.sh; do
+        [ -r "$f" ] && SETUP=$f && break
+    done
+fi
+unset _here
 [ -n "$SETUP" ] || { echo "aok-wl-doctor: no setup.sh found" >&2; exit 1; }
 # shellcheck disable=SC1090
 . "$SETUP"
@@ -11,6 +18,7 @@ JSON=0
 [ "${1:-}" = --json ] && JSON=1
 
 LIBDIR=${AOK_WL_LIBDIR:-/usr/local/lib/aok-wl}
+: "$LIBDIR"
 HAVE_PIXMAN=no;  [ -f "$LIBDIR/libaok-pixman.so" ] && HAVE_PIXMAN=yes
 HAVE_GUARD=no;   [ -f "$LIBDIR/libaok-wl-release-guard.so" ] && HAVE_GUARD=yes
 DRI=no;          [ -c /dev/dri/renderD128 ] && DRI=yes

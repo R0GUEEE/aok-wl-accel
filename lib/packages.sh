@@ -41,6 +41,7 @@ aokwl_install_packages() {
     _pkgs=$(aokwl_packages "$_kind")
     [ -n "$_pkgs" ] || { warn "no package set for $PKG/$ROOT_ARCH"; return 0; }
     log "installing $_kind packages: $_pkgs"
+    [ "${AOKWL_DRY_RUN:-0}" = 1 ] && { note "dry run: package manager not run"; return 0; }
     case "$PKG" in
         apt)
             DEBIAN_FRONTEND=noninteractive run_in_root "$_root" apt-get update -q || true

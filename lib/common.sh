@@ -52,16 +52,28 @@ run_in_root() {
     fi
 }
 
-# aok_wl_paths: fill the install-location variables for a target root
+# aok_wl_paths ROOT : fill the install-location variables for a target root.
+# AOKWL_APP=1 selects application-directory layout: no etc/ is created, the
+# marker and profile snippet live beside the runtime under the prefix.
 aok_wl_paths() {
     TARGET_ROOT=${1:-}
     TARGET_ROOT=${TARGET_ROOT%/}
     PREFIX=${AOK_WL_PREFIX:-/usr/local}
+    [ "$PREFIX" = / ] && PREFIX=""
     WL_DIR="$TARGET_ROOT$PREFIX/lib/aok-wl"
     WL_BIN="$TARGET_ROOT$PREFIX/bin"
     WL_SHARE="$TARGET_ROOT$PREFIX/share/aok-wl"
-    WL_PROFILE="$TARGET_ROOT/etc/profile.d/aok-wl.sh"
+    if [ "${AOKWL_APP:-0}" = 1 ]; then
+        WL_MARKER="$TARGET_ROOT$PREFIX/lib/aok-wl-accel.marker"
+        WL_PROFILE="$WL_DIR/aok-wl.sh"
+    else
+        WL_MARKER="$TARGET_ROOT/etc/aok-wl-accel"
+        WL_PROFILE="$TARGET_ROOT/etc/profile.d/aok-wl.sh"
+    fi
     : "$WL_PROFILE"
-    mkdir -p "$WL_DIR" "$WL_BIN" "$WL_SHARE"
-    mkdir -p "$TARGET_ROOT/etc/profile.d" 2>/dev/null || true
+    [ "${AOKWL_NO_MKDIR:-0}" = 1 ] && return 0     # dry run: compute paths only
+    mkdir -p "$WL_DIR" "$WL_BIN" "$WL_SHARE" "$WL_MARKER"
+    if [ "${AOKWL_APP:-0}" != 1 ]; then
+        mkdir -p "$TARGET_ROOT/etc/profile.d" 2>/dev/null || true
+    fi
 }

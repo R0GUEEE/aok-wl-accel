@@ -23,7 +23,9 @@ jobs:
       - name: shellcheck
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q shellcheck
-          shellcheck -S warning -x bin/aokwl-install bin/aok-wl-session bin/aok-wl-doctor lib/*.sh tests/*.sh tests/fixtures/*.sh
+          shellcheck -S warning -x bin/aokwl-install bin/aok-wl-session bin/aok-wl-doctor lib/*.sh tools/build-installer.sh tests/*.sh tests/fixtures/*.sh
+          sh tools/build-installer.sh /tmp/built-installer.sh
+          cmp /tmp/built-installer.sh dist/aokwl-install.sh
       - name: test suite
         run: sh tests/run.sh
       - name: install into a fake rootfs
@@ -32,3 +34,10 @@ jobs:
           sh tests/fixtures/mkrootfs.sh "$T/rootfs" alpine
           sh bin/aokwl-install --rootfs "$T/rootfs" --no-packages
           ls -l "$T/rootfs/usr/local/lib/aok-wl" "$T/rootfs/usr/local/bin"
+      - name: standalone installer into a fresh tree
+        run: |
+          T=$(mktemp -d)
+          sh tests/fixtures/mkrootfs.sh "$T/app" alpine
+          cp dist/aokwl-install.sh "$T/aokwl-install.sh"
+          ( cd / && sh "$T/aokwl-install.sh" --rootfs "$T/app" --no-packages --quiet )
+          ls -l "$T/app/usr/local/lib/aok-wl" "$T/app/usr/local/bin"
