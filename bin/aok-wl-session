@@ -1,0 +1,44 @@
+#!/bin/sh
+# aok-wl-session — launch a Wayland compositor with the AOK accelerators
+set -u
+SETUP=${AOK_WL_SETUP:-}
+if [ -z "$SETUP" ]; then
+    for f in /usr/local/lib/aok-wl/setup.sh "$(aokwl_dir "$0")/lib/setup.sh"; do
+        [ -r "$f" ] && SETUP=$f && break
+    done
+fi
+[ -n "$SETUP" ] || { echo "aok-wl-session: no setup.sh found; run aokwl-install" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$SETUP"
+
+COMPOSITOR=${AOK_WL_COMPOSITOR:-labwc}
+RENDERER=auto
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --compositor) COMPOSITOR=$2; shift 2 ;;
+        --compositor=*) COMPOSITOR=${1#*=}; shift ;;
+        --renderer) RENDERER=$2; shift 2 ;;
+        --renderer=*) RENDERER=${1#*=}; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) echo "usage: aok-wl-session [--compositor labwc] [--renderer auto|gpu|pixman] [--dry-run]"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+if [ "$RENDERER" = auto ]; then
+    RENDERER=$(aokwl_gpu_probe "" )
+    [ "$RENDERER" = gpu ] && RENDERER=gpu || RENDERER=pixman
+fi
+
+USED=$(aokwl_session_setup "$RENDERER")
+log "aok-wl-session: compositor=$COMPOSITOR renderer=$USED display=$WAYLAND_DISPLAY"
+
+if [ "$DRY_RUN" = 1 ]; then
+    env | grep -E '^(AOK_WL_|WLR_RENDERER|LD_PRELOAD|MESA_|LIBGL_|XDG_RUNTIME_DIR|WAYLAND_DISPLAY)' | sort
+    exit 0
+fi
+
+command -v "$COMPOSITOR" >/dev/null 2>&1 || die "$COMPOSITOR not found on PATH; run aokwl-install"
+aokwl_session_ready >/dev/null
+exec "$COMPOSITOR" "$@"

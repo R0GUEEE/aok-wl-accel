@@ -1,0 +1,123 @@
+#!/bin/sh
+# aokwl-install — install aok-wl-accel into any AOK-Workstation rootfs
+set -u
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$HERE/lib/common.sh"
+. "$HERE/lib/detect.sh"
+. "$HERE/lib/packages.sh"
+. "$HERE/lib/accelerate.sh"
+. "$HERE/lib/session.sh"
+AOKWL_SRC_DIR=$HERE/src
+
+ROOTFS=${AOK_WL_ROOTFS:-}
+DO_PACKAGES=1
+DO_SHIMS=1
+UNINSTALL=0
+FORCE=0
+RC_DIR=/etc/aok-wl-accel
+
+usage() {
+    cat <<EOF
+usage: aokwl-install [--rootfs DIR] [--arch ARCH] [--no-packages] [--no-shims] [--force] [--uninstall]
+  --rootfs DIR    rootfs image to modify (default: current root /)
+  --arch ARCH     override detected architecture (aarch64|x86_64|i386|riscv64)
+  --no-packages   skip installing the Wayland stack through the root's package manager
+  --no-shims      skip building/installing the accelerator objects
+  --uninstall     remove installed files
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --rootfs) ROOTFS=$2; shift 2 ;;
+        --rootfs=*) ROOTFS=${1#*=}; shift ;;
+        --arch) ARCH_OVERRIDE=$2; shift 2 ;;
+        --no-packages) DO_PACKAGES=0; shift ;;
+        --no-shims) DO_SHIMS=0; shift ;;
+        --force) FORCE=1; shift ;;
+        --uninstall) UNINSTALL=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+[ -n "$ROOTFS" ] || ROOTFS=/
+[ -d "$ROOTFS" ] || die "no such rootfs directory: $ROOTFS"
+aok_wl_paths "$ROOTFS"
+
+if [ "$UNINSTALL" = 1 ]; then
+    log "removing aok-wl-accel from $ROOTFS"
+    rm -f "$WL_DIR"/libaok-pixman.so "$WL_DIR"/libaok-wl-release-guard.so \
+          "$WL_DIR"/install-state "$WL_DIR"/*.sh "$WL_BIN"/aok-wl-session "$WL_BIN"/aok-wl-doctor \
+          "$WL_PROFILE"
+    rm -rf "$WL_DIR"/src
+    rm -rf "$WL_DIR"/state "$WL_SHARE"
+    [ -d "$TARGET_ROOT$RC_DIR" ] && rm -rf "$TARGET_ROOT$RC_DIR"
+    note "stack packages (labwc, foot, ...) left in place"
+    exit 0
+fi
+
+aokwl_detect_root "$ROOTFS"
+[ -n "${ARCH_OVERRIDE:-}" ] && ROOT_ARCH=$(arch_name "$ARCH_OVERRIDE")
+
+log "root: $ROOTFS"
+note "distro: $DISTRO ($(aokwl_distro_label))  arch: $ROOT_ARCH  libc: $ROOT_LIBC"
+
+if [ "$(arch_name)" != "$ROOT_ARCH" ] && [ "$ROOTFS" = / ]; then
+    warn "host arch $(arch_name) != target arch $ROOT_ARCH"
+fi
+
+# 1. stack packages through the root's own package manager
+if [ "$DO_PACKAGES" = 1 ]; then
+    if aokwl_stack_present "$ROOTFS" && [ "$FORCE" != 1 ]; then
+        log "Wayland stack already present (labwc, foot); skipping package install"
+    else
+        aokwl_install_packages "$ROOTFS" stack
+    fi
+fi
+
+# 2. accelerator objects: prebuilt from /AOK/bundled when it covers this libc/arch,
+#    else built. Sources are copied into the root first so an in-root compiler
+#    can reach them without a bind mount.
+if [ "$DO_SHIMS" = 1 ]; then
+    mkdir -p "$WL_DIR/src"
+    cp "$HERE/src/"*.c "$HERE/src/"*.h "$WL_DIR/src/"
+    if aokwl_install_bundled "$ROOTFS" && [ "$FORCE" != 1 ]; then
+        log "installed prebuilt shims from /AOK/bundled/$ROOT_LIBC-$ROOT_ARCH"
+    else
+        AOKWL_SRC_DIR=$HERE/src aokwl_build_shims "$ROOTFS" || warn "some shim builds failed; sessions fall back to pass-through"
+    fi
+    rm -rf "$WL_DIR/src"
+fi
+
+# 3. session launcher + doctor + the shell runtime they source, copied under $PREFIX/lib/aok-wl
+install -m 0755 "$HERE/bin/aok-wl-session" "$WL_BIN/aok-wl-session"
+install -m 0755 "$HERE/bin/aok-wl-doctor" "$WL_BIN/aok-wl-doctor"
+for _f in common detect packages accelerate session setup; do
+    install -m 0644 "$HERE/lib/$_f.sh" "$WL_DIR/$_f.sh"
+done
+cat > "$WL_PROFILE" <<'PROF'
+# aok-wl-accel: Wayland session helpers
+[ -d /usr/local/lib/aok-wl ] && AOK_WL_LIBDIR=/usr/local/lib/aok-wl && export AOK_WL_LIBDIR
+PROF
+[ -e "$WL_PROFILE" ] || warn "could not write $WL_PROFILE"
+
+# 4. state file read by the doctor
+{
+    echo "DISTRO=$DISTRO"
+    echo "PKG=$PKG"
+    echo "ARCH=$ROOT_ARCH"
+    echo "LIBC=$ROOT_LIBC"
+    echo "INSTALLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    echo "SHIMS=$([ -f "$WL_DIR/libaok-pixman.so" ] && echo yes || echo no)"
+    echo "GUARD=$([ -f "$WL_DIR/libaok-wl-release-guard.so" ] && echo yes || echo no)"
+} > "$WL_DIR/install-state"
+mkdir -p "$WL_SHARE"
+cp "$HERE/LICENSE" "$WL_SHARE/LICENSE" 2>/dev/null || true
+printf 'aok-wl-accel\n' > "$WL_SHARE/PROVENANCE"
+
+log "done"
+RENDERER=$(aokwl_select_renderer "$ROOTFS" auto)
+note "renderer for this root: $RENDERER"
+note "session:  aok-wl-session --compositor labwc --renderer auto"
+note "diagnose: aok-wl-doctor"

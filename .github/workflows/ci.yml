@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain and pixman runtime
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            build-essential binutils libpixman-1-0
+      - name: shellcheck
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q shellcheck
+          shellcheck -S warning -x bin/aokwl-install bin/aok-wl-session bin/aok-wl-doctor lib/*.sh tests/*.sh tests/fixtures/*.sh
+      - name: test suite
+        run: sh tests/run.sh
+      - name: install into a fake rootfs
+        run: |
+          T=$(mktemp -d)
+          sh tests/fixtures/mkrootfs.sh "$T/rootfs" alpine
+          sh bin/aokwl-install --rootfs "$T/rootfs" --no-packages
+          ls -l "$T/rootfs/usr/local/lib/aok-wl" "$T/rootfs/usr/local/bin"

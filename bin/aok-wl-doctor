@@ -1,0 +1,55 @@
+#!/bin/sh
+# aok-wl-doctor — report the accelerator framework's state in this root
+set -u
+SETUP=${AOK_WL_SETUP:-}
+[ -n "$SETUP" ] || { for f in /usr/local/lib/aok-wl/setup.sh "$(aokwl_dir "$0")/lib/setup.sh"; do [ -r "$f" ] && SETUP=$f && break; done; }
+[ -n "$SETUP" ] || { echo "aok-wl-doctor: no setup.sh found" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$SETUP"
+
+JSON=0
+[ "${1:-}" = --json ] && JSON=1
+
+LIBDIR=${AOK_WL_LIBDIR:-/usr/local/lib/aok-wl}
+HAVE_PIXMAN=no;  [ -f "$LIBDIR/libaok-pixman.so" ] && HAVE_PIXMAN=yes
+HAVE_GUARD=no;   [ -f "$LIBDIR/libaok-wl-release-guard.so" ] && HAVE_GUARD=yes
+DRI=no;          [ -c /dev/dri/renderD128 ] && DRI=yes
+COMPOSITOR=$(command -v "${AOK_WL_COMPOSITOR:-labwc}" 2>/dev/null || echo none)
+PROBE=$(aokwl_gpu_probe "")
+RENDERER=$(aokwl_select_renderer "" auto)
+STATE=$LIBDIR/install-state
+DISTRO=$(sed -n 's/^DISTRO=//p' "$STATE" 2>/dev/null || echo unknown)
+TARCH=$(sed -n 's/^ARCH=//p' "$STATE" 2>/dev/null || echo unknown)
+TLIBC=$(sed -n 's/^LIBC=//p' "$STATE" 2>/dev/null || echo unknown)
+
+if [ "$JSON" = 1 ]; then
+    cat <<JSON
+{
+  "root": "/",
+  "distro": "$DISTRO",
+  "target_arch": "$TARCH",
+  "target_libc": "$TLIBC",
+  "arch": "$(arch_name)",
+  "libc": "$(libc_name)",
+  "libdir": "$LIBDIR",
+  "pixman_shim": "$HAVE_PIXMAN",
+  "release_guard": "$HAVE_GUARD",
+  "render_node": "$DRI",
+  "compositor": "$COMPOSITOR",
+  "gpu_probe": "$PROBE",
+  "renderer": "$RENDERER"
+}
+JSON
+    exit 0
+fi
+
+echo "aok-wl-accel doctor"
+echo "  root          : / ($DISTRO, $TARCH, $TLIBC)"
+echo "  host arch/libc: $(arch_name) / $(libc_name)"
+echo "  libdir        : $LIBDIR"
+echo "  pixman shim   : $HAVE_PIXMAN"
+echo "  release guard : $HAVE_GUARD"
+echo "  render node   : $DRI (/dev/dri/renderD128)"
+echo "  compositor    : $COMPOSITOR"
+echo "  gpu probe     : $PROBE"
+echo "  renderer      : $RENDERER"
