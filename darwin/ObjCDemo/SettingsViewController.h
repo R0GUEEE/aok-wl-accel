@@ -16,12 +16,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString * _Nullable (^clipboardTextProvider)(void);
 /* The wl_touch input switch. */
 @property (nonatomic, copy, nullable) void (^onTouchModeChanged)(BOOL enabled);
+/* "Pinch = two-point touch" switch (only meaningful with the touch mode on). */
+@property (nonatomic, copy, nullable) void (^onPinchTouchChanged)(BOOL enabled);
 
 - (instancetype)initWithSocketPath:(NSString *)socketPath
                              width:(NSInteger)width
                             height:(NSInteger)height;
 - (void)setClipboardText:(nullable NSString *)text;
 - (void)setTouchMode:(BOOL)enabled;
+- (void)setPinchTouchMode:(BOOL)enabled;
+/* Recent clipboard texts (newest first), shown as tappable chips that put the
+ * text into the field. */
+- (void)setClipboardHistory:(NSArray<NSString *> *)items;
 
 @end
 

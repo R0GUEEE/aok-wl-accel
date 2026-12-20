@@ -9,7 +9,10 @@
 @property (nonatomic, strong) UITextField *heightField;
 @property (nonatomic, strong) UITextField *clipboardField;
 @property (nonatomic, strong) UILabel *clipboardStatus;
+@property (nonatomic, strong) UIScrollView *historyScroll;
+@property (nonatomic, strong) UIStackView *historyStack;
 @property (nonatomic, strong) UISwitch *touchSwitch;
+@property (nonatomic, strong) UISwitch *pinchSwitch;
 @end
 
 @implementation SettingsViewController
@@ -151,8 +154,26 @@
     [clipRow addArrangedSubview:[self smallButton:@"Copy to clients" action:@selector(copyToClients)]];
     [clipRow addArrangedSubview:[self smallButton:@"Paste from client" action:@selector(pasteFromClient)]];
     [stack addArrangedSubview:clipRow];
+    self.historyScroll = [[UIScrollView alloc] init];
+    self.historyScroll.showsHorizontalScrollIndicator = NO;
+    self.historyScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.historyScroll.heightAnchor constraintEqualToConstant:34].active = YES;
+    self.historyStack = [[UIStackView alloc] init];
+    self.historyStack.axis = UILayoutConstraintAxisHorizontal;
+    self.historyStack.spacing = 6;
+    self.historyStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.historyScroll addSubview:self.historyStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.historyStack.topAnchor constraintEqualToAnchor:self.historyScroll.contentLayoutGuide.topAnchor],
+        [self.historyStack.bottomAnchor constraintEqualToAnchor:self.historyScroll.contentLayoutGuide.bottomAnchor],
+        [self.historyStack.leadingAnchor constraintEqualToAnchor:self.historyScroll.contentLayoutGuide.leadingAnchor],
+        [self.historyStack.trailingAnchor constraintEqualToAnchor:self.historyScroll.contentLayoutGuide.trailingAnchor],
+        [self.historyStack.heightAnchor constraintEqualToAnchor:self.historyScroll.frameLayoutGuide.heightAnchor],
+    ]];
+    [stack addArrangedSubview:self.historyScroll];
     self.clipboardStatus = [self noteLabel:@"Copy to clients sets the Wayland selection; Paste from client asks the "
-                                            @"client that owns the selection for its text."];
+                                            @"client that owns the selection for its text. Recent texts appear above "
+                                            @"as chips: tap one to put it in the field."];
     [stack addArrangedSubview:self.clipboardStatus];
     [stack setCustomSpacing:20 afterView:self.clipboardStatus];
 
@@ -171,6 +192,20 @@
     [self.touchSwitch addTarget:self action:@selector(touchSwitchChanged) forControlEvents:UIControlEventValueChanged];
     [touchRow addArrangedSubview:self.touchSwitch];
     [stack addArrangedSubview:touchRow];
+    UIStackView *pinchRow = [[UIStackView alloc] init];
+    pinchRow.axis = UILayoutConstraintAxisHorizontal;
+    pinchRow.alignment = UIStackViewAlignmentCenter;
+    pinchRow.spacing = 8;
+    UILabel *pinchLabel = [[UILabel alloc] init];
+    pinchLabel.text = @"Pinch = two-point touch (ids 2, 3)";
+    pinchLabel.font = [UIFont systemFontOfSize:14];
+    pinchLabel.numberOfLines = 0;
+    [pinchRow addArrangedSubview:pinchLabel];
+    self.pinchSwitch = [[UISwitch alloc] init];
+    [self.pinchSwitch addTarget:self action:@selector(pinchSwitchChanged)
+               forControlEvents:UIControlEventValueChanged];
+    [pinchRow addArrangedSubview:self.pinchSwitch];
+    [stack addArrangedSubview:pinchRow];
     [stack addArrangedSubview:[self noteLabel:
         @"Off: one finger is the pointer, a two-finger pan scrolls, a two-finger tap is the right button. "
         @"On: every finger is a wl_touch point (wl_touch down/move/up with frame events) and the pointer "
@@ -188,6 +223,46 @@
 - (void)touchSwitchChanged {
     void (^cb)(BOOL) = self.onTouchModeChanged;
     if (cb) cb(self.touchSwitch.isOn);
+}
+
+- (void)pinchSwitchChanged {
+    void (^cb)(BOOL) = self.onPinchTouchChanged;
+    if (cb) cb(self.pinchSwitch.isOn);
+}
+
+- (void)setPinchTouchMode:(BOOL)enabled {
+    if (self.pinchSwitch) self.pinchSwitch.on = enabled;
+}
+
+- (void)setClipboardHistory:(NSArray<NSString *> *)items {
+    if (!self.historyStack) return;
+    for (UIView *v in [self.historyStack.arrangedSubviews copy]) {
+        [self.historyStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    __weak SettingsViewController *weakSelf = self;
+    NSUInteger shown = 0;
+    for (NSString *item in items) {
+        if (shown >= 5) break;
+        if (item.length == 0) continue;
+        NSString *label = item.length > 18
+            ? [[item substringToIndex:18] stringByAppendingString:@"…"] : item;
+        UIButton *chip = [UIButton buttonWithType:UIButtonTypeSystem];
+        [chip setTitle:[NSString stringWithFormat:@"  %@  ", label] forState:UIControlStateNormal];
+        chip.titleLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+        [chip setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+        chip.backgroundColor = [UIColor tertiarySystemFillColor];
+        chip.layer.cornerRadius = 7;
+        [chip.heightAnchor constraintEqualToConstant:30].active = YES;
+        [chip addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
+            (void)a;
+            weakSelf.clipboardField.text = item;
+            weakSelf.clipboardStatus.text = @"history item put in the field — Copy to clients makes it the selection";
+        }] forControlEvents:UIControlEventTouchUpInside];
+        [self.historyStack addArrangedSubview:chip];
+        shown++;
+    }
+    self.historyScroll.hidden = (shown == 0);
 }
 
 - (void)copyToClients {

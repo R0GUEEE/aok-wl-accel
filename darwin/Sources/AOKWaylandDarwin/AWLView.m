@@ -114,6 +114,8 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 @property (nonatomic, weak, nullable) UITouch *primaryTouch;
 @property (nonatomic, strong) UIPanGestureRecognizer *scrollGesture;
 @property (nonatomic, strong) UITapGestureRecognizer *rightClickGesture;
+@property (nonatomic, strong) UIPinchGestureRecognizer *pinchGesture;
+@property (nonatomic) BOOL pinchActive;
 @property (nonatomic, strong) NSMutableArray<UITouch *> *touchPoints;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *touchPointIds;
 @property (nonatomic) int32_t nextTouchId;
@@ -150,7 +152,7 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     _showsSoftwareKeyboardOnTap = YES;
     _touchPoints = [NSMutableArray array];
     _touchPointIds = [NSMutableArray array];
-    _nextTouchId = 1;
+    _nextTouchId = 10;
     _needsRedraw = YES;
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     layer.opaque = YES;
@@ -163,6 +165,10 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     _rightClickGesture.numberOfTouchesRequired = 2;
     [_rightClickGesture requireGestureRecognizerToFail:_scrollGesture];
     [self addGestureRecognizer:_rightClickGesture];
+    _pinchGesture = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handlePinch:)];
+    _pinchGesture.cancelsTouchesInView = YES;
+    _pinchGesture.enabled = NO;
+    [self addGestureRecognizer:_pinchGesture];
 }
 
 - (void)dealloc {
@@ -369,6 +375,11 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     BOOL pointerMode = !sendsTouches;
     _scrollGesture.enabled = pointerMode;
     _rightClickGesture.enabled = pointerMode;
+    _pinchGesture.enabled = sendsTouches && _pinchSendsTwoPointTouch;
+    if (_pinchActive) {
+        _pinchActive = NO;
+        [self.host touchCancel];
+    }
     if (!pointerMode) {
         /* leaving pointer mode: no half-finished click, no stale touch ids */
         if (self.primaryTouch) {
@@ -384,6 +395,51 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     }
 }
 
+- (void)setPinchSendsTwoPointTouch:(BOOL)pinchSendsTwoPointTouch {
+    if (_pinchSendsTwoPointTouch == pinchSendsTwoPointTouch) return;
+    _pinchSendsTwoPointTouch = pinchSendsTwoPointTouch;
+    _pinchGesture.enabled = _sendsTouches && pinchSendsTwoPointTouch;
+    if (!pinchSendsTwoPointTouch && _pinchActive) {
+        _pinchActive = NO;
+        [self.host touchCancel];
+    }
+}
+
+/* Two-finger pinch -> a two-point wl_touch sequence (ids 2 and 3). Any raw
+ * single-finger point is lifted when the pinch begins. */
+- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+    AWLHost *host = self.host;
+    if (!host || !_sendsTouches || !_pinchSendsTwoPointTouch) return;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        for (NSUInteger i = 0; i < self.touchPoints.count; i++) {
+            [host touchUpWithId:self.touchPointIds[i].intValue];
+        }
+        [self.touchPoints removeAllObjects];
+        [self.touchPointIds removeAllObjects];
+        if (g.numberOfTouches < 2) return;
+        CGPoint a = [self outputPointForViewPoint:[g locationOfTouch:0 inView:self]];
+        CGPoint b = [self outputPointForViewPoint:[g locationOfTouch:1 inView:self]];
+        _pinchActive = YES;
+        [host touchDownWithId:2 x:a.x y:a.y];
+        [host touchDownWithId:3 x:b.x y:b.y];
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        if (!_pinchActive || g.numberOfTouches < 2) return;
+        CGPoint a = [self outputPointForViewPoint:[g locationOfTouch:0 inView:self]];
+        CGPoint b = [self outputPointForViewPoint:[g locationOfTouch:1 inView:self]];
+        [host touchMoveWithId:2 x:a.x y:a.y];
+        [host touchMoveWithId:3 x:b.x y:b.y];
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        if (!_pinchActive) return;
+        _pinchActive = NO;
+        [host touchUpWithId:2];
+        [host touchUpWithId:3];
+    } else if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        if (!_pinchActive) return;
+        _pinchActive = NO;
+        [host touchCancel];
+    }
+}
+
 /* ---- touch -> pointer ----------------------------------------------------- */
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
@@ -394,6 +450,9 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     if (_sendsTouches) {
         for (UITouch *t in touches) {
             if ([self.touchPoints containsObject:t]) continue;
+            /* pinch mode: one raw point for a single finger; the second finger
+             * belongs to the pinch recognizer */
+            if (_pinchSendsTwoPointTouch && (self.touchPoints.count > 0 || touches.count > 1)) continue;
             int32_t tid = self.nextTouchId++;
             [self.touchPoints addObject:t];
             [self.touchPointIds addObject:@(tid)];
@@ -459,7 +518,14 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
     if (host && _sendsTouches) {
-        [host touchCancel];
+        if (_pinchSendsTwoPointTouch) {
+            /* the pinch recognizer took the touches: lift any raw point */
+            for (NSUInteger i = 0; i < self.touchPoints.count; i++) {
+                [host touchUpWithId:self.touchPointIds[i].intValue];
+            }
+        } else {
+            [host touchCancel];
+        }
         [self.touchPoints removeAllObjects];
         [self.touchPointIds removeAllObjects];
         return;

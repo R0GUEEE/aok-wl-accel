@@ -46,6 +46,11 @@ NS_ASSUME_NONNULL_BEGIN
  * a wl_touch point instead (touchDown/Move/Up with ids that stay with a finger
  * until it lifts) and the pointer gestures are disabled. */
 @property (nonatomic, assign) BOOL sendsTouches;
+/* With sendsTouches = YES: a two-finger pinch becomes a two-point wl_touch
+ * sequence (down on both points when the pinch begins, moves with the pinch
+ * changing, up on both when it ends, ids 2 and 3) and a single finger stays
+ * one touch point. Default NO: every finger is its own touch point. */
+@property (nonatomic, assign) BOOL pinchSendsTwoPointTouch;
 
 - (void)requestRedraw;
 

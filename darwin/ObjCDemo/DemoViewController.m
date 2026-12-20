@@ -16,6 +16,7 @@ static NSString *const kKeyHeight = @"awl.height";
 @property (nonatomic, strong) UILabel *errorLabel;
 @property (nonatomic, strong) UIButton *settingsButton;
 @property (nonatomic, strong) UIButton *selftestButton;
+@property (nonatomic, strong) UIButton *reportCopyButton;
 @property (nonatomic, strong) UITextView *reportView;
 @property (nonatomic) BOOL selfTestRunning;
 @property (nonatomic, strong, nullable) NSTimer *statusTimer;
@@ -23,6 +24,9 @@ static NSString *const kKeyHeight = @"awl.height";
 @property (nonatomic) NSInteger outW;
 @property (nonatomic) NSInteger outH;
 @property (nonatomic) BOOL touchMode;
+@property (nonatomic) BOOL pinchTouch;
+@property (nonatomic, strong) NSMutableArray<NSString *> *clipboardHistory;
+@property (nonatomic) unsigned lastClipboardSerial;
 @end
 
 /* Called on the self-test thread just after the test frame was committed:
@@ -84,6 +88,14 @@ static void AWLSelfTestFetch(void *ctx) {
     self.outW = w;
     self.outH = h;
     self.touchMode = [ud boolForKey:@"awl.touchMode"];
+    self.pinchTouch = [ud boolForKey:@"awl.pinchTouch"];
+    NSArray<NSString *> *saved = [ud arrayForKey:@"awl.clipboardHistory"];
+    self.clipboardHistory = [NSMutableArray array];
+    for (id o in saved) {
+        if ([o isKindOfClass:[NSString class]]) [self.clipboardHistory addObject:o];
+    }
+    while (self.clipboardHistory.count > 8) [self.clipboardHistory removeLastObject];
+    self.lastClipboardSerial = 0;
 }
 
 - (UILabel *)makeOverlayLabel {
@@ -106,6 +118,7 @@ static void AWLSelfTestFetch(void *ctx) {
     self.displayView = [[AWLView alloc] initWithFrame:self.view.bounds host:nil];
     self.displayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.displayView.sendsTouches = self.touchMode;
+    self.displayView.pinchSendsTwoPointTouch = self.pinchTouch;
     [self.view addSubview:self.displayView];
 
     self.statusLabel = [self makeOverlayLabel];
@@ -152,9 +165,20 @@ static void AWLSelfTestFetch(void *ctx) {
     self.reportView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
     self.reportView.layer.cornerRadius = 8;
     self.reportView.clipsToBounds = YES;
-    self.reportView.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+    self.reportView.textContainerInset = UIEdgeInsetsMake(36, 8, 8, 8);
     self.reportView.hidden = YES;
     [self.view addSubview:self.reportView];
+
+    self.reportCopyButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.reportCopyButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.reportCopyButton setTitle:@"Copy report" forState:UIControlStateNormal];
+    self.reportCopyButton.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    [self.reportCopyButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.reportCopyButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
+    self.reportCopyButton.layer.cornerRadius = 6;
+    [self.reportCopyButton addTarget:self action:@selector(copyReportToPasteboard) forControlEvents:UIControlEventTouchUpInside];
+    self.reportCopyButton.hidden = YES;
+    [self.view addSubview:self.reportCopyButton];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -176,6 +200,10 @@ static void AWLSelfTestFetch(void *ctx) {
         [self.reportView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
         [self.reportView.bottomAnchor constraintEqualToAnchor:self.selftestButton.topAnchor constant:-8],
         [self.reportView.heightAnchor constraintEqualToConstant:210],
+        [self.reportCopyButton.trailingAnchor constraintEqualToAnchor:self.reportView.trailingAnchor constant:-6],
+        [self.reportCopyButton.topAnchor constraintEqualToAnchor:self.reportView.topAnchor constant:6],
+        [self.reportCopyButton.widthAnchor constraintEqualToConstant:96],
+        [self.reportCopyButton.heightAnchor constraintEqualToConstant:26],
     ]];
 
     [self restartHost];
@@ -202,6 +230,8 @@ static void AWLSelfTestFetch(void *ctx) {
  * it to the view. */
 - (void)restartHost {
     self.reportView.hidden = YES;
+    self.reportCopyButton.hidden = YES;
+    self.lastClipboardSerial = 0;
     if (self.host) {
         [self.displayView detachHost];
         [self.host stop];
@@ -232,8 +262,21 @@ static void AWLSelfTestFetch(void *ctx) {
         return;
     }
     self.statusLabel.text = [NSString stringWithFormat:
-        @"  clients %ld   frames %u   %ldx%ld\n  %@",
-        (long)h.clientCount, h.frameSerial, (long)h.outputWidth, (long)h.outputHeight, self.socketPath];
+        @"  clients %ld   frames %u   clip %u   %ldx%ld\n  %@",
+        (long)h.clientCount, h.frameSerial, h.clipboardSerial, (long)h.outputWidth, (long)h.outputHeight,
+        self.socketPath];
+    /* remember new clipboard content (what the host set, and what a client
+     * selection returned after a fetch) — the serial changes on every update */
+    unsigned cs = h.clipboardSerial;
+    if (cs != self.lastClipboardSerial) {
+        self.lastClipboardSerial = cs;
+        NSString *t = h.clipboardText;
+        if (t.length > 0 && !(self.clipboardHistory.count > 0 && [self.clipboardHistory[0] isEqualToString:t])) {
+            [self.clipboardHistory insertObject:t atIndex:0];
+            while (self.clipboardHistory.count > 8) [self.clipboardHistory removeLastObject];
+            [NSUserDefaults.standardUserDefaults setObject:self.clipboardHistory forKey:@"awl.clipboardHistory"];
+        }
+    }
     NSString *err = h.lastProtocolError;
     if (err.length > 0) {
         self.errorLabel.hidden = NO;
@@ -277,8 +320,17 @@ static void AWLSelfTestFetch(void *ctx) {
         strongSelf.displayView.sendsTouches = enabled;
         [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"awl.touchMode"];
     };
+    vc.onPinchTouchChanged = ^(BOOL enabled) {
+        DemoViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.pinchTouch = enabled;
+        strongSelf.displayView.pinchSendsTwoPointTouch = enabled;
+        [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"awl.pinchTouch"];
+    };
     [vc setClipboardText:self.host.clipboardText ?: @""];
     [vc setTouchMode:self.touchMode];
+    [vc setPinchTouchMode:self.pinchTouch];
+    [vc setClipboardHistory:self.clipboardHistory];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:nav animated:YES completion:nil];
@@ -291,6 +343,7 @@ static void AWLSelfTestFetch(void *ctx) {
     AWLHost *host = self.host;
     if (!host) {
         self.reportView.hidden = NO;
+        self.reportCopyButton.hidden = YES;
         self.reportView.text = @"self-test: no host is running (check the settings)";
         return;
     }
@@ -298,6 +351,7 @@ static void AWLSelfTestFetch(void *ctx) {
     self.selftestButton.enabled = NO;
     [self.selftestButton setTitle:@"Running…" forState:UIControlStateNormal];
     self.reportView.hidden = NO;
+    self.reportCopyButton.hidden = NO;
     self.reportView.text = @"self-test running: loopback Wayland client against this host…";
     NSString *sockPath = self.socketPath;
     __weak DemoViewController *weakSelf = self;
@@ -320,6 +374,18 @@ static void AWLSelfTestFetch(void *ctx) {
             NSLog(@"AOKWayland self-test: %@ (%d failed)\n%@", fails == 0 ? @"PASSED" : @"FAILED", fails, text);
             if (oldClip) [strongSelf.host setClipboardText:oldClip];
         });
+    });
+}
+
+
+#pragma mark - Report
+
+- (void)copyReportToPasteboard {
+    UIPasteboard.generalPasteboard.string = self.reportView.text ?: @"";
+    [self.reportCopyButton setTitle:@"Copied" forState:UIControlStateNormal];
+    __weak DemoViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf.reportCopyButton setTitle:@"Copy report" forState:UIControlStateNormal];
     });
 }
 

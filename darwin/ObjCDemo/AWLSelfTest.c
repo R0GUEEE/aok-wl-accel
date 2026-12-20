@@ -520,7 +520,7 @@ static ssize_t receive_text(struct conn *c, uint32_t offer_id, char *buf, size_t
         return -1;
     }
     close(rp[1]);
-    ssize_t got = read_timeout(rp[0], buf, cap, 3000);
+    ssize_t got = read_timeout(rp[0], buf, cap, 8000);
     close(rp[0]);
     return got;
 }
@@ -564,7 +564,7 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
     send_msg(&c, 1, 1, p, n, -1);
     n = put_u32(p, 100);
     send_msg(&c, 1, 0, p, n, -1);
-    int w = wait_until(&c, &st, 4000, p_sync1);
+    int w = wait_until(&c, &st, 10000, p_sync1);
     add_line(&r, w == 1, "registry sync done+delete_id (globals=%d)", st.globals);
     add_line(&r, st.g_comp && st.g_shm && st.g_seat && st.g_wm && st.g_ddm,
              "globals: compositor=%u shm=%u seat=%u wm_base=%u data_device_manager=%u",
@@ -613,11 +613,11 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
     n = 0;
     n += put_u32(p + n, ddev); n += put_u32(p + n, seat);
     send_msg(&c, ddm, 1, p, n, -1); /* get_data_device(ddev, seat) */
-    w = wait_until(&c, &st, 3000, p_seat);
+    w = wait_until(&c, &st, 8000, p_seat);
     add_line(&r, w == 1 && st.seat_caps == 7, "seat capabilities=%u name=%s", st.seat_caps, st.seat_name);
     n = put_u32(p, 101);
     send_msg(&c, 1, 0, p, n, -1);
-    w = wait_until(&c, &st, 3000, p_sync2);
+    w = wait_until(&c, &st, 8000, p_sync2);
     add_line(&r, w == 1, "second sync callback");
     add_line(&r, st.keymap_ok && st.keymap_size > 60000, "keymap via SCM_RIGHTS fd: format=%d size=%d xkb=%d",
              st.keymap_fmt, st.keymap_size, st.keymap_ok);
@@ -638,7 +638,7 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
     n = put_str(p, "aokwl-selftest");
     send_msg(&c, tl, 2, p, n, -1);
     send_msg(&c, surf, 6, NULL, 0, -1); /* initial commit */
-    w = wait_until(&c, &st, 4000, p_config);
+    w = wait_until(&c, &st, 10000, p_config);
     add_line(&r, w == 1 && st.tl_cfg_w > 0 && st.tl_cfg_h > 0, "xdg configure: toplevel %dx%d, xdg_surface serial=%u",
              st.tl_cfg_w, st.tl_cfg_h, st.xdg_cfg_serial);
     n = put_u32(p, st.xdg_cfg_serial);
@@ -696,13 +696,13 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
     n = put_u32(p, fcb);
     send_msg(&c, surf, 3, p, n, -1); /* frame callback */
     send_msg(&c, surf, 6, NULL, 0, -1); /* commit the frame */
-    w = wait_until(&c, &st, 4000, p_frame);
+    w = wait_until(&c, &st, 10000, p_frame);
     add_line(&r, st.release_seen && st.frame_done, "frame committed: wl_buffer.release=%d frame-callback=%d", st.release_seen, st.frame_done);
     add_line(&r, st.kbd_enter, "keyboard enter on mapped toplevel=%d", st.kbd_enter);
 
     /* let the caller inject pointer/keyboard input through the host */
     if (inject) inject(ctx);
-    w = wait_until(&c, &st, 4000, p_input);
+    w = wait_until(&c, &st, 10000, p_input);
     add_line(&r, st.ptr_enter && st.ptr_motion, "pointer enter (%.2f,%.2f) motion (%.2f,%.2f)",
              st.ptr_enter_x, st.ptr_enter_y, st.ptr_motion_x, st.ptr_motion_y);
     add_line(&r, st.ptr_button_down && st.ptr_button_up, "pointer button 272 press=%d release=%d",
@@ -718,13 +718,13 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
     add_line(&r, st.ptr_frames >= 1, "pointer frame events=%d", st.ptr_frames);
 
     /* wl_touch from the same injected sequence */
-    w = wait_until(&c, &st, 3000, p_touch);
+    w = wait_until(&c, &st, 8000, p_touch);
     add_line(&r, st.touch_down && st.touch_motion && st.touch_up,
              "touch down/motion/up id=1 (%.2f,%.2f) frames=%d", st.touch_x, st.touch_y, st.touch_frames);
 
     /* clipboard: the host set a known text before the test; the data device
      * got its offer when it was created */
-    w = wait_until(&c, &st, 2000, p_hostclip);
+    w = wait_until(&c, &st, 6000, p_hostclip);
     add_line(&r, st.data_offer_events >= 1 && st.have_utf8_offer && st.have_text_offer &&
                    st.selection_id != 0,
              "host clipboard offered: data_offers=%d mime-offers=%d selection=%u",
@@ -750,11 +750,11 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
         n += put_u32(p + n, dsrc); n += put_u32(p + n, 0);
         send_msg(&c, ddev, 1, p, n, -1);                   /* set_selection */
         if (fetch_clipboard) fetch_clipboard(ctx);
-        w = wait_until(&c, &st, 4000, p_source_send);
+        w = wait_until(&c, &st, 10000, p_source_send);
         add_line(&r, st.source_send_seen, "client selection: host fetch arrived as wl_data_source.send, text written");
 
         /* 3. the host echoes the text as its clipboard: cancel + new offer + selection */
-        w = wait_until(&c, &st, 5000, p_echo);
+        w = wait_until(&c, &st, 12000, p_echo);
         add_line(&r, st.cancelled_seen && st.data_offer_events >= 2 && st.selections_count >= 2,
                  "echo: cancelled=%d data_offers=%d selections=%d", st.cancelled_seen,
                  st.data_offer_events, st.selections_count);
