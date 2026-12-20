@@ -19,8 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface AWLView : UIView <UIKeyInput>
 
-- (instancetype)initWithFrame:(CGRect)frame host:(nullable AWLHost *)host NS_DESIGNATED_INITIALIZER;
-- (nullable instancetype)initWithCoder:(NSCoder *)coder NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithFrame:(CGRect)frame host:(nullable AWLHost *)host;
+- (nullable instancetype)initWithCoder:(NSCoder *)coder;
 
 /* The host to present and feed. Setting it makes this view its delegate. */
 @property (nonatomic, strong, nullable) AWLHost *host;

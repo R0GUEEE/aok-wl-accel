@@ -107,6 +107,32 @@ cd ExampleApp && xtool dev           # needs xtool setup + Darwin Swift SDK + a 
 sh Tools/build-xcframework.sh        # writes dist/AOKWayland.xcframework
 ```
 
+### Without Xcode or xtool: pure-Python SDK extraction + clang/ld64.lld
+
+If a genuine `Xcode.xip` is available but xtool cannot run (its Subprocess
+calls hang in some emulated environments, e.g. iSH), the SDK can be pulled out
+of the xip with Python alone and the demo app cross-compiled with clang and
+`ld64.lld` from the `lld` package:
+
+```sh
+# 1. extract just the iPhoneOS SDK (streams the pbzx Content, parses cpio,
+#    resolves xbs NULLcanary hardlink placeholders, normalises tbd targets)
+python3 Tools/xip-extract-sdk.py /path/Xcode.xip /tmp/ios-sdk
+# -> /tmp/ios-sdk/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk
+
+# 2. cross-compile the Objective-C demo host app into an unsigned IPA
+sh Tools/build-objc-demo.sh /tmp/ios-sdk/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk \
+   /tmp/AOKWaylandDemo.ipa
+```
+
+`build-objc-demo.sh` compiles `AOKWaylandCore` (C11), `AWLHost.m`, `AWLView.m`
+and `ObjCDemo/` (`main.m`, `AppDelegate.m`, `Info.plist`) for
+`arm64-apple-ios15.0`, links with `ld64.lld -adhoc_codesign` against the
+extracted SDK's `.tbd` stubs and zips `Payload/AOKWaylandDemo.app`. The result
+is an unsigned/adhoc-signed IPA (install with SideStore/AltStore, which
+re-signs it). Needs Alpine packages `clang lld llvm` (or any clang 19+ with
+`ld64.lld`), `python3`. The extracted SDK is ~230 MB.
+
 The portable core builds and is tested without any Apple toolchain:
 
 ```sh

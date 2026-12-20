@@ -1,6 +1,11 @@
 /* core.c — AOKWayland host core: server lifecycle, client I/O, object table,
  * event encoding, frame buffer and input injection. Portable POSIX C11. */
 #define _POSIX_C_SOURCE 200809L
+/* Darwin hides CMSG_SPACE/CMSG_LEN/CMSG_DATA under a strict POSIX feature set;
+ * _DARWIN_C_SOURCE exposes them (needed for SCM_RIGHTS in wk_ev_end_fd). */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #include "aokwl_internal.h"
 
 #include <errno.h>
