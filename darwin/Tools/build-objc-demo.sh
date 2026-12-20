@@ -27,7 +27,7 @@ APP=$WORK/Payload/AOKWaylandDemo.app
 mkdir -p "$APP"
 
 TARGET=arm64-apple-ios15.0
-CFLAGS="-target $TARGET -isysroot $SDK -O2 -fobjc-arc -Wall -Wno-unused-parameter \
+CFLAGS="-target $TARGET -isysroot $SDK -O2 -fobjc-arc -fblocks -Wall -Wno-unused-parameter \
  -F$SDK/System/Library/Frameworks -F$SDK/System/Library/SubFrameworks -F$SDK/System/Library/PrivateFrameworks \
  -I$SRC/AOKWaylandCore/include -I$SRC/AOKWaylandDarwin/include/AOKWayland -I$HERE/ObjCDemo"
 
@@ -39,6 +39,8 @@ clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLHost.m" -o "$WORK/AWLHost.o"
 clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLView.m" -o "$WORK/AWLView.o"
 echo "==> compiling demo app"
 clang $CFLAGS -c "$HERE/ObjCDemo/AppDelegate.m" -o "$WORK/AppDelegate.o"
+clang $CFLAGS -c "$HERE/ObjCDemo/DemoViewController.m" -o "$WORK/DemoViewController.o"
+clang $CFLAGS -c "$HERE/ObjCDemo/SettingsViewController.m" -o "$WORK/SettingsViewController.o"
 clang $CFLAGS -c "$HERE/ObjCDemo/main.m" -o "$WORK/main.o"
 
 echo "==> linking"
@@ -52,7 +54,8 @@ ld64.lld -arch arm64 -platform_version ios 15.0 15.0 \
     -lSystem \
     -adhoc_codesign \
     "$WORK/core.o" "$WORK/protocol.o" "$WORK/AWLHost.o" "$WORK/AWLView.o" \
-    "$WORK/AppDelegate.o" "$WORK/main.o"
+    "$WORK/AppDelegate.o" "$WORK/DemoViewController.o" "$WORK/SettingsViewController.o" \
+    "$WORK/main.o"
 
 cp "$HERE/ObjCDemo/Info.plist" "$APP/Info.plist"
 echo "==> packaging IPA"

@@ -330,6 +330,12 @@ static void client_close_pending_fds(struct awk_client *cl) {
 
 /* ---- display error and object destruction --------------------------------- */
 void awk_display_error(struct awk_client *cl, uint32_t obj_id, uint32_t code, const char *msg) {
+    if (cl && cl->s) {
+        snprintf(cl->s->proto_error, sizeof(cl->s->proto_error), "%s (object %u)",
+                 msg ? msg : "protocol error", obj_id);
+        cl->s->proto_error_code = code;
+        cl->s->proto_error_count++;
+    }
     awk_ev_begin(cl, 1, 0); /* wl_display.error */
     awk_ev_u32(cl, obj_id);
     awk_ev_u32(cl, code);
@@ -697,6 +703,14 @@ int aokwl_server_client_count(const aokwl_server *s) {
 const aokwl_frame *aokwl_server_frame(const aokwl_server *s) {
     if (!s) return NULL;
     return &s->frame;
+}
+
+const char *aokwl_server_last_protocol_error(const aokwl_server *s) {
+    return (s && s->proto_error[0]) ? s->proto_error : "";
+}
+
+unsigned aokwl_server_protocol_error_count(const aokwl_server *s) {
+    return s ? s->proto_error_count : 0;
 }
 
 int aokwl_server_output_size(const aokwl_server *s, int *width, int *height) {

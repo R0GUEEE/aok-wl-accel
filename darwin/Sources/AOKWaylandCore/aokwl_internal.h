@@ -192,6 +192,11 @@ struct aokwl_server {
     struct awk_client *kbd_client;
     struct awk_surface *kbd_surface;
     uint32_t serial;
+
+    /* last wl_display.error sent (for diagnostics / on-screen status) */
+    char proto_error[160];
+    uint32_t proto_error_code;
+    uint32_t proto_error_count;
 };
 
 /* time in milliseconds, monotonic */

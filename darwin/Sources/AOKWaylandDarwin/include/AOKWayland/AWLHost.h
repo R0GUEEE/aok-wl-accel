@@ -64,8 +64,13 @@ NS_ASSUME_NONNULL_BEGIN
  * pixelStride in pixels. Valid until the next -stepForMilliseconds: or -stop. */
 @property (nonatomic, readonly) const uint32_t *pixels;
 @property (nonatomic, readonly) NSInteger pixelStride;
-@property (nonatomic, readonly) uint32_t frameSerial;
+@property (nonatomic, readonly) uint32_t frameSerial;   /* frames presented so far */
 @property (nonatomic, readonly) BOOL hasClients;
+@property (nonatomic, readonly) NSInteger clientCount;      /* connected Wayland clients */
+/* The last wl_display.error the host sent to a client ("" if none; the client
+ * is disconnected after one), and the total number sent. */
+@property (nonatomic, readonly, copy) NSString *lastProtocolError;
+@property (nonatomic, readonly) unsigned protocolErrorCount;
 @property (nonatomic, readonly, copy) NSString *lastError;
 
 /* ---- input (output pixel coordinates) --------------------------------- */

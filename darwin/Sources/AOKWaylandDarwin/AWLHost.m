@@ -140,6 +140,19 @@ static void AWLHostResizedCallback(void *ctx, int width, int height) {
     return _server ? aokwl_server_client_count(_server) > 0 : NO;
 }
 
+- (NSInteger)clientCount {
+    return _server ? (NSInteger)aokwl_server_client_count(_server) : 0;
+}
+
+- (NSString *)lastProtocolError {
+    if (!_server) return @"";
+    return [NSString stringWithUTF8String:aokwl_server_last_protocol_error(_server)] ?: @"";
+}
+
+- (unsigned)protocolErrorCount {
+    return _server ? aokwl_server_protocol_error_count(_server) : 0;
+}
+
 - (NSString *)lastError {
     if (!_server) return @"";
     return [NSString stringWithUTF8String:aokwl_server_error(_server)] ?: @"";

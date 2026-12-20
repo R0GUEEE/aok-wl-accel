@@ -93,6 +93,32 @@ types US-layout characters as key presses.
 
 From Swift: `import AOKWaylandDarwin` (product `AOKWayland`).
 
+Status properties on `AWLHost` (for overlays and diagnostics):
+`clientCount` (connected Wayland clients), `frameSerial` (frames presented so
+far), `outputWidth`/`outputHeight`, `lastProtocolError` and
+`protocolErrorCount` — the last `wl_display.error` the host sent to a client
+(the client is disconnected after one) and how many were sent in total
+(`aokwl_server_last_protocol_error()` / `aokwl_server_protocol_error_count()`
+in the C API).
+
+### Demo app (`ObjCDemo/`)
+
+Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
+`SettingsViewController`) used by `Tools/build-objc-demo.sh`:
+
+- the screen is the host's `AWLView` (full-screen output);
+- a translucent status bar (top-left, refreshed 4×/s) shows
+  `clients N   frames M   WxH` and the socket path; below it a red
+  `DISPLAY-ERROR ×N: <message>` line appears when the host has sent a
+  `wl_display.error` (and disappears when the host is restarted without one);
+- **⚙ Settings** (bottom-right) opens a panel with the socket path and the
+  output width × height. *Done* validates (path non-empty, 16–8192 px), saves
+  them in `NSUserDefaults` and restarts the host: the old socket is unlinked,
+  the new one bound, and the view re-attached; *Cancel* leaves everything as
+  it was. The panel also shows the `export WAYLAND_DISPLAY=…` hint for the
+  rootfs side and notes that the socket path may be a host path inside the
+  rootfs tree.
+
 ## Building
 
 The framework is a SwiftPM package (iOS 15+, ARC), usable as a local package

@@ -70,6 +70,10 @@ int aokwl_server_output_size(const aokwl_server *s, int *width, int *height);
 /* The xkb keymap text (XKB_KEYMAP_FORMAT_TEXT_V1) the server sends in
  * wl_keyboard.keymap, and its length in bytes (no terminator). */
 const char *aokwl_server_keymap(size_t *length);
+/* The last wl_display.error the server sent to a client ("" if none; the
+ * client is disconnected after one) and how many have been sent in total. */
+const char *aokwl_server_last_protocol_error(const aokwl_server *s);
+unsigned aokwl_server_protocol_error_count(const aokwl_server *s);
 
 /* ---- input injection ----------------------------------------------------- */
 /* Coordinates are in output pixels (0..width, 0..height). */
