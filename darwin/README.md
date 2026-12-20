@@ -30,9 +30,12 @@ rootfs clients (foot, gtk, qt, …)         iOS app
 | `Tools/` | `gen-keymap.c` (generates the embedded xkb keymap), `build-xcframework.sh` |
 
 Tests live in the repository root: `tests/test-darwin-core.sh` (libwayland
-client; needs a kernel that passes SCM_RIGHTS) and
+client; needs a kernel that passes SCM_RIGHTS),
 `tests/test-darwin-core-nofd.sh` (raw wire client; runs anywhere, including
-sandboxes that drop socket ancillary data).
+sandboxes that drop socket ancillary data) and `tests/test-darwin-selftest.sh`
+(the demo's `AWLSelfTest.c` against the core on Linux via
+`darwin/Tests/selftest_harness.c`; fd-passing mode when available, else the
+core's test hooks with only the keymap-fd check expected to fail).
 
 ## Protocol implemented
 
@@ -118,6 +121,20 @@ Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
   it was. The panel also shows the `export WAYLAND_DISPLAY=…` hint for the
   rootfs side and notes that the socket path may be a host path inside the
   rootfs tree.
+- **Self-test** (bottom-left) runs `AWLSelfTest.c`, a loopback Wayland wire
+  client on a background thread against this host's own socket: it binds the
+  globals, creates a toplevel, waits for the configure, acks it, allocates a
+  64×48 ARGB8888 wl_shm buffer (fd passed with SCM_RIGHTS — Darwin has no
+  memfd, so it is an unlinked file in `$TMPDIR`), attaches, commits a frame,
+  then asks the app to inject pointer/keyboard input and checks the events it
+  gets back. The report view shows one line per check
+  (`connect`, `globals`, `seat capabilities`, `keymap via SCM_RIGHTS fd`,
+  `xdg configure`, `frame committed`, `keyboard enter`, pointer enter/motion/
+  button/axis, `keyboard key 30`, `keyboard modifiers`, `pointer frame`,
+  `no wl_display.error`, `no unknown events`) and a `PASSED`/`FAILED (N
+  failed)` heading; the same report goes to NSLog. Injecting input is
+  dispatched to the main thread (where the host is stepped); the test thread
+  only reads and writes its own socket.
 
 ## Building
 
@@ -152,7 +169,8 @@ sh Tools/build-objc-demo.sh /tmp/ios-sdk/Platforms/iPhoneOS.platform/Developer/S
 ```
 
 `build-objc-demo.sh` compiles `AOKWaylandCore` (C11), `AWLHost.m`, `AWLView.m`
-and `ObjCDemo/` (`main.m`, `AppDelegate.m`, `Info.plist`) for
+and `ObjCDemo/` (`main.m`, `AppDelegate.m`, `DemoViewController.m`,
+`SettingsViewController.m`, `AWLSelfTest.c`, `Info.plist`) for
 `arm64-apple-ios15.0`, links with `ld64.lld -adhoc_codesign` against the
 extracted SDK's `.tbd` stubs and zips `Payload/AOKWaylandDemo.app`. The result
 is an unsigned/adhoc-signed IPA (install with SideStore/AltStore, which

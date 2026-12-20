@@ -2,6 +2,7 @@
 #import "AWLHost.h"
 #import "AWLView.h"
 #import "SettingsViewController.h"
+#import "AWLSelfTest.h"
 
 static NSString *const kDefaultSocketName = @"aokwl-darwin.sock";
 static NSString *const kKeySocket = @"awl.socketPath";
@@ -14,11 +15,31 @@ static NSString *const kKeyHeight = @"awl.height";
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *errorLabel;
 @property (nonatomic, strong) UIButton *settingsButton;
+@property (nonatomic, strong) UIButton *selftestButton;
+@property (nonatomic, strong) UITextView *reportView;
+@property (nonatomic) BOOL selfTestRunning;
 @property (nonatomic, strong, nullable) NSTimer *statusTimer;
 @property (nonatomic, copy) NSString *socketPath;
 @property (nonatomic) NSInteger outW;
 @property (nonatomic) NSInteger outH;
 @end
+
+/* Called on the self-test thread just after the test frame was committed:
+ * hand pointer/keyboard input to the host on the main thread (the thread the
+ * host is stepped on). */
+static void AWLSelfTestInject(void *ctx) {
+    AWLHost *host = (__bridge AWLHost *)ctx;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWLHost *h = host;
+        [h pointerMoveToX:24.0 y:18.0];
+        [h pointerMoveToX:25.5 y:19.5];
+        [h pointerButton:0x110 down:YES];
+        [h pointerButton:0x110 down:NO];
+        [h pointerAxis:0 delta:1.0];
+        [h keyCode:30 down:YES];
+        [h keyCode:30 down:NO];
+    });
+}
 
 @implementation DemoViewController
 
@@ -84,6 +105,33 @@ static NSString *const kKeyHeight = @"awl.height";
     [self.settingsButton addTarget:self action:@selector(openSettings) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.settingsButton];
 
+    self.selftestButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.selftestButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.selftestButton setTitle:@"Self-test" forState:UIControlStateNormal];
+    [self.selftestButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [self.selftestButton setTitleColor:[UIColor colorWithWhite:1 alpha:0.4] forState:UIControlStateDisabled];
+    self.selftestButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.selftestButton.backgroundColor = [UIColor colorWithWhite:0.15 alpha:0.85];
+    self.selftestButton.layer.cornerRadius = 8;
+    self.selftestButton.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.25].CGColor;
+    self.selftestButton.layer.borderWidth = 0.5;
+    [self.selftestButton addTarget:self action:@selector(runSelfTest) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.selftestButton];
+
+    self.reportView = [[UITextView alloc] init];
+    self.reportView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.reportView.editable = NO;
+    self.reportView.selectable = YES;
+    self.reportView.scrollEnabled = YES;
+    self.reportView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.reportView.textColor = [UIColor whiteColor];
+    self.reportView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
+    self.reportView.layer.cornerRadius = 8;
+    self.reportView.clipsToBounds = YES;
+    self.reportView.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+    self.reportView.hidden = YES;
+    [self.view addSubview:self.reportView];
+
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.statusLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
@@ -96,6 +144,14 @@ static NSString *const kKeyHeight = @"awl.height";
         [self.settingsButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
         [self.settingsButton.widthAnchor constraintEqualToConstant:104],
         [self.settingsButton.heightAnchor constraintEqualToConstant:36],
+        [self.selftestButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.selftestButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [self.selftestButton.widthAnchor constraintEqualToConstant:104],
+        [self.selftestButton.heightAnchor constraintEqualToConstant:36],
+        [self.reportView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
+        [self.reportView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.reportView.bottomAnchor constraintEqualToAnchor:self.selftestButton.topAnchor constant:-8],
+        [self.reportView.heightAnchor constraintEqualToConstant:210],
     ]];
 
     [self restartHost];
@@ -121,6 +177,7 @@ static NSString *const kKeyHeight = @"awl.height";
 /* (Re)create the host with the current socket path and output size and hand
  * it to the view. */
 - (void)restartHost {
+    self.reportView.hidden = YES;
     if (self.host) {
         [self.displayView detachHost];
         [self.host stop];
@@ -183,6 +240,41 @@ static NSString *const kKeyHeight = @"awl.height";
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:nav animated:YES completion:nil];
+}
+
+#pragma mark - Self-test
+
+- (void)runSelfTest {
+    if (self.selfTestRunning) return;
+    AWLHost *host = self.host;
+    if (!host) {
+        self.reportView.hidden = NO;
+        self.reportView.text = @"self-test: no host is running (check the settings)";
+        return;
+    }
+    self.selfTestRunning = YES;
+    self.selftestButton.enabled = NO;
+    [self.selftestButton setTitle:@"Running…" forState:UIControlStateNormal];
+    self.reportView.hidden = NO;
+    self.reportView.text = @"self-test running: loopback Wayland client against this host…";
+    NSString *sockPath = self.socketPath;
+    __weak DemoViewController *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char report[4096];
+        int fails = awl_selftest_run(sockPath.UTF8String, AWLSelfTestInject, (__bridge void *)host,
+                                     report, sizeof(report));
+        NSString *text = [NSString stringWithUTF8String:report] ?: @"(no report)";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DemoViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.selfTestRunning = NO;
+            strongSelf.selftestButton.enabled = YES;
+            [strongSelf.selftestButton setTitle:@"Self-test" forState:UIControlStateNormal];
+            strongSelf.reportView.text = [NSString stringWithFormat:@"self-test %@ (%d failed)\n\n%@",
+                                          fails == 0 ? @"PASSED" : @"FAILED", fails, text];
+            NSLog(@"AOKWayland self-test: %@ (%d failed)\n%@", fails == 0 ? @"PASSED" : @"FAILED", fails, text);
+        });
+    });
 }
 
 @end

@@ -38,6 +38,7 @@ echo "==> compiling framework (Objective-C)"
 clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLHost.m" -o "$WORK/AWLHost.o"
 clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLView.m" -o "$WORK/AWLView.o"
 echo "==> compiling demo app"
+clang $CFLAGS -std=c11 -c "$HERE/ObjCDemo/AWLSelfTest.c" -o "$WORK/AWLSelfTest.o"
 clang $CFLAGS -c "$HERE/ObjCDemo/AppDelegate.m" -o "$WORK/AppDelegate.o"
 clang $CFLAGS -c "$HERE/ObjCDemo/DemoViewController.m" -o "$WORK/DemoViewController.o"
 clang $CFLAGS -c "$HERE/ObjCDemo/SettingsViewController.m" -o "$WORK/SettingsViewController.o"
@@ -55,7 +56,7 @@ ld64.lld -arch arm64 -platform_version ios 15.0 15.0 \
     -adhoc_codesign \
     "$WORK/core.o" "$WORK/protocol.o" "$WORK/AWLHost.o" "$WORK/AWLView.o" \
     "$WORK/AppDelegate.o" "$WORK/DemoViewController.o" "$WORK/SettingsViewController.o" \
-    "$WORK/main.o"
+    "$WORK/AWLSelfTest.o" "$WORK/main.o"
 
 cp "$HERE/ObjCDemo/Info.plist" "$APP/Info.plist"
 echo "==> packaging IPA"
