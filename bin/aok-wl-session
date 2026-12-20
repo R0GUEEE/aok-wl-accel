@@ -33,6 +33,23 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Native Darwin host: the app runs a Wayland server natively (AOKWayland
+# framework) and the rootfs only has to point its clients at the socket.
+HOST_SOCKET=$(aokwl_host_socket 2>/dev/null || true)
+if [ -n "$HOST_SOCKET" ]; then
+    aokwl_session_setup_host "$HOST_SOCKET" >/dev/null
+    log "aok-wl-session: native host socket $WAYLAND_DISPLAY (no guest compositor)"
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '%s\n' "AOK_WL_HOST=$AOK_WL_HOST" "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
+            "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "XDG_SESSION_TYPE=$XDG_SESSION_TYPE"
+        exit 0
+    fi
+    if [ $# -gt 0 ]; then
+        exec "$@"
+    fi
+    exit 0
+fi
+
 if [ "$RENDERER" = auto ]; then
     RENDERER=$(aokwl_select_renderer "" auto)
 fi

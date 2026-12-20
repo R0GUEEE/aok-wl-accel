@@ -12,6 +12,7 @@ QUIET=0
 SHOW_LIST=0
 APP_DIR=""
 BRIDGE=auto
+HOST_SOCKET_OPT=""
 
 usage() {
     sed -n '2,31p' "$0" | sed -e 's/^# \{0,1\}//'
@@ -33,6 +34,8 @@ while [ $# -gt 0 ]; do
         --force)       FORCE=1; shift ;;
         --aok-bridge)  BRIDGE=1; shift ;;
         --no-bridge)   BRIDGE=0; shift ;;
+        --host-socket) HOST_SOCKET_OPT=$2; shift 2 ;;
+        --host-socket=*) HOST_SOCKET_OPT=${1#*=}; shift ;;
         --uninstall)   UNINSTALL=1; shift ;;
         --dry-run)     DRY_RUN=1; shift ;;
         --quiet)       QUIET=1; shift ;;
@@ -56,6 +59,7 @@ if [ "$SHOW_LIST" = 1 ]; then
     echo "installed layout (default prefix /usr/local):"
     echo "  <root>/usr/local/lib/aok-wl/        runtime scripts + libaok-*.so"
     echo "  <root>/usr/local/bin/               aok-wl-session, aok-wl-doctor, [aok-wl-compositor]"
+    echo "  <root>/etc/aok-wl-host              optional native Darwin host socket (--host-socket)"
     echo "  <root>/etc/aok-wl-accel/            marker + manifest of installed files"
     echo "AOK bridge (--aok-bridge, or auto on an AOK root): <prefix>/bin/{labwc,sway,wayfire}"
     echo "  symlinks to aok-wl-compositor; a rootfs start-wayland.sh is patched in place"
@@ -106,7 +110,7 @@ note "prefix: $PREFIX_OPT  runtime: $WL_DIR"
 # --- uninstall -----------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
     log "removing aok-wl-accel from $ROOTFS"
-    [ "$DRY_RUN" = 1 ] && { note "would remove $WL_DIR, $WL_BIN/aok-wl-session, $WL_BIN/aok-wl-doctor, $WL_PROFILE, bridge wrappers"; exit 0; }
+    [ "$DRY_RUN" = 1 ] && { note "would remove $WL_DIR, $WL_BIN/aok-wl-session, $WL_BIN/aok-wl-doctor, $WL_PROFILE, bridge wrappers, /etc/aok-wl-host"; exit 0; }
     # the bridge first: it restores any patched start-wayland.sh and needs its
     # state file, which the manifest deletion would remove
     aokwl_bridge_remove "$ROOTFS"
@@ -120,7 +124,7 @@ if [ "$UNINSTALL" = 1 ]; then
               "$WL_DIR"/install-state "$WL_DIR"/*.sh "$WL_BIN"/aok-wl-session "$WL_BIN"/aok-wl-doctor
     fi
     rm -rf "$WL_DIR" "$WL_SHARE" "$WL_MARKER"
-    rm -f "$WL_PROFILE"
+    rm -f "$WL_PROFILE" "$WL_HOST_CONF"
     rmdir "$TARGET_ROOT${PREFIX_OPT%/}/bin" "$TARGET_ROOT${PREFIX_OPT%/}/share" 2>/dev/null || true
     note "stack packages (labwc, foot, ...) left in place"
     exit 0
@@ -214,10 +218,16 @@ if [ "$DRY_RUN" != 1 ]; then
     mkdir -p "$WL_SHARE" "$WL_MARKER"
     cp "$AOKWL_PAYLOAD_DIR/LICENSE" "$WL_SHARE/LICENSE" 2>/dev/null || true
     printf 'aok-wl-accel\n' > "$WL_SHARE/PROVENANCE"
+    if [ -n "$HOST_SOCKET_OPT" ]; then
+        printf '%s\n' "$HOST_SOCKET_OPT" > "$WL_HOST_CONF" \
+            || warn "could not write $WL_HOST_CONF"
+        note "native host socket recorded: $HOST_SOCKET_OPT (/etc/aok-wl-host)"
+    fi
     {
         echo "$WL_BIN/aok-wl-session"
         echo "$WL_BIN/aok-wl-doctor"
         echo "$WL_BIN/aok-wl-compositor"
+        [ -f "$WL_HOST_CONF" ] && echo "$WL_HOST_CONF"
         for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh \
                   libaok-pixman.so libaok-wl-release-guard.so install-state aok-bridge.state; do
             echo "$WL_DIR/$_f"

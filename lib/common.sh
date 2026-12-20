@@ -97,6 +97,8 @@ aok_wl_paths() {
         WL_MARKER="$TARGET_ROOT/etc/aok-wl-accel"
         WL_PROFILE="$TARGET_ROOT/etc/profile.d/aok-wl.sh"
     fi
+    WL_HOST_CONF="$TARGET_ROOT/etc/aok-wl-host"
+    : "$WL_HOST_CONF"
     : "$WL_PROFILE"
     [ "${AOKWL_NO_MKDIR:-0}" = 1 ] && return 0     # dry run: compute paths only
     mkdir -p "$WL_DIR" "$WL_BIN" "$WL_SHARE" "$WL_MARKER"

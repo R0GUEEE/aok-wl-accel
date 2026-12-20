@@ -134,6 +134,37 @@ that start through the installed `aok-wl-session` from the rootfs side:
 Shims already in `LD_PRELOAD` (AOK's own `libish-pixman.so`,
 `libish-wl-release-guard.so`) are not added a second time by the session.
 
+## Native Darwin host (`darwin/`, AOKWayland)
+
+A native Wayland server framework for iOS/Darwin, so Wayland clients in **any
+installed rootfs** get a display from the app process itself — no guest
+compositor, no VNC:
+
+- the portable C11 core (`darwin/Sources/AOKWaylandCore`) is a Wayland server:
+  `wl_display`/`wl_registry`/`wl_callback`, `wl_compositor`/`wl_surface`,
+  `wl_shm` (ARGB8888/XRGB8888), `wl_seat`+`wl_pointer`+`wl_keyboard` (xkb
+  keymap over a passed fd), `wl_output`, `xdg_wm_base`/`xdg_surface`/
+  `xdg_toplevel`. One fullscreen output, `wl_shm` buffers scaled to it.
+- `darwin/Sources/AOKWaylandDarwin` is the Objective-C layer: `AWLHost` (owns
+  the core, frame delegate, input methods) and `AWLView` (UIView +
+  CAMetalLayer, aspect-fit blit, touch → pointer, two-finger pan → scroll,
+  hardware HID keys → evdev codes, software keyboard → key presses).
+- clients in the rootfs connect over a unix socket; `aok-wl-session` points
+  them at it when a native host is configured:
+
+  ```sh
+  aokwl-install --rootfs DIR --host-socket /tmp/aokwl-darwin.sock   # writes /etc/aok-wl-host
+  aok-wl-session -- my-app      # exports WAYLAND_DISPLAY=<socket>; no guest compositor
+  # or: AOK_WL_HOST_SOCKET=/tmp/aokwl-darwin.sock aok-wl-session --dry-run
+  ```
+
+`darwin/README.md` covers the protocol subset, the C API, the Objective-C /
+Swift API, building (SwiftPM local package, `xtool` example app,
+`Tools/build-xcframework.sh`) and the limits. The C core is tested here by
+`tests/test-darwin-core.sh` (real libwayland client, where SCM_RIGHTS works)
+and `tests/test-darwin-core-nofd.sh` (raw wire-protocol client, runs
+everywhere).
+
 ## Layout
 
 ```
@@ -151,6 +182,11 @@ src/pixman_shim.c    portable pixman interposer (accelerator when present, pass-
 src/wl_release_guard.c  libwayland-client release guard
 tools/               standalone installer builder and body
 dist/aokwl-install.sh  generated single-file installer
+darwin/Sources/AOKWaylandCore/    portable C11 Wayland server core (aokwl.h API)
+darwin/Sources/AOKWaylandDarwin/  Objective-C/Metal/UIKit host framework (AWLHost, AWLView)
+darwin/Tests/        C test server, libwayland test client, raw protocol client
+darwin/ExampleApp/   SwiftUI demo host app (xtool.yml)
+darwin/Tools/        keymap generator, xcframework script
 tests/               shell test suite (no network; chroot parts need root + busybox)
 ```
 

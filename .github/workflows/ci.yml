@@ -19,7 +19,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            build-essential binutils libpixman-1-0
+            build-essential binutils libpixman-1-0 \
+            libwayland-dev libwayland-bin wayland-protocols
       - name: shellcheck
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q shellcheck

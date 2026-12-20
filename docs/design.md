@@ -123,3 +123,54 @@ or pixman interposer (`ish-pixman`/`aok-pixman`), since AOK preloads its own
 State: `<prefix>/lib/aok-wl/aok-bridge.state` (`WRAPPER=<name>`,
 `PATCHED=<path>`). Manifest and doctor read it. `AOK_WL_BRIDGE_OFF=1`
 disables both halves at runtime.
+
+
+## Native Darwin host — AOKWayland (`darwin/`)
+
+The rootfs-side framework (above) assumes a compositor runs inside the rootfs
+(labwc and friends). The Darwin host is the alternative: a Wayland server that
+runs natively in the iOS app process, so clients in any installed rootfs need
+nothing but `WAYLAND_DISPLAY` pointing at its unix socket.
+
+- **Core** (`darwin/Sources/AOKWaylandCore`, C11, no libwayland): own object
+  table per client (id → iface → handler), signature-less hand-written request
+  handlers (opcodes from wayland.xml 1.23 / xdg-shell stable), event builder
+  into a per-client out buffer with SCM_RIGHTS support for the one
+  fd-carrying event (wl_keyboard.keymap). `wl_shm` pools are mmap'd read-only
+  via the passed fd; commits copy the buffer into an internal BGRA back buffer
+  (nearest-neighbour scaled if the buffer is not output-sized), send
+  wl_buffer.release and frame callbacks, then call the backend `present` with
+  the new serial. Keyboard keymap text is generated once with xkbcommon
+  (`Tools/gen-keymap.c`) and embedded (`keymap_us.h`).
+- **Round-trips**: xdg toplevels are configured at output size at the initial
+  commit; `aokwl_server_resize` re-sends configure to mapped toplevels. Focus
+  follows the last mapped toplevel; keyboard enter/leave and modifiers are
+  sent alongside.
+- **Input**: the core tracks the modifier bit masks of the embedded evdev/us
+  keymap (shift 1, lock 2, ctrl 4, alt 8, super 0x40) from injected modifier
+  keys and emits wl_keyboard.modifiers with every key event.
+- **Darwin layer**: `AWLHost` (ObjC, Foundation only) wraps the C API; the
+  backend `ctx` is the host itself and callbacks forward to
+  `AWLHostDelegate`. `AWLView` (UIKit + Metal + QuartzCore, ARC) owns a
+  CAMetalLayer, compiles two MSL functions at runtime (fullscreen quad +
+  texture sample), uploads the BGRA frame with `replaceRegion:` and draws
+  aspect-fit; touches become relative pointer events, a two-finger pan becomes
+  wl_pointer.axis, HID key usages map to evdev codes, and UIKeyInput
+  synthesizes US-layout key presses for the software keyboard. The host is
+  stepped from a CADisplayLink on the main thread — the core is single
+  threaded and all input methods are main-thread calls.
+- **Sandbox testing**: this iSH kernel does not pass SCM_RIGHTS through unix
+  sockets, so `wl_shm` fds cannot arrive here. `tests/test-darwin-core.sh`
+  probes for fd passing and skips when absent (it runs on ordinary Linux/CI);
+  `tests/test-darwin-core-nofd.sh` builds the core with `-DAOKWL_TEST_HOOKS`
+  and drives it with a raw wire-protocol Python client: the hook maps the
+  missing pool fd to `AOKWL_TEST_SHM_FILE` and drops the fd-carrying keymap
+  event. It covers registry/bind, sync, seat capabilities, xdg configure/ack,
+  shm commit, buffer release, frame callbacks, pointer/keyboard injection
+  (including modifiers), resize, and the presented pixel output.
+- **Rootfs hook**: `aok-wl-session` checks `AOK_WL_HOST_SOCKET`, then the
+  first line of `/etc/aok-wl-host` (written by `aokwl-install --host-socket`);
+  when set it exports `WAYLAND_DISPLAY` (absolute socket path),
+  `XDG_SESSION_TYPE=wayland`, `AOK_WL_HOST=darwin` and exits (or execs the
+  command after `--`) instead of starting a compositor. `aok-wl-doctor`
+  reports the configured host socket.

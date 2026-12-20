@@ -18,6 +18,7 @@ FORCE=0
 BRIDGE=auto
 PREFIX_OPT=""
 QUIET=0
+HOST_SOCKET_OPT=""
 RC_DIR=/etc/aok-wl-accel
 
 usage() {
@@ -31,6 +32,9 @@ usage: aokwl-install [--rootfs DIR] [--prefix DIR] [--arch ARCH] [--no-packages]
   --aok-bridge    install the AOK bridge (compositor wrappers, start-wayland.sh)
                   even if the rootfs does not look like an AOK root
   --no-bridge     do not install the AOK bridge
+  --host-socket PATH  record a native Darwin Wayland host socket in
+                  /etc/aok-wl-host: aok-wl-session then points clients at it
+                  (WAYLAND_DISPLAY) instead of starting a guest compositor
   --force         rebuild shims and reinstall
   --uninstall     remove installed files
   --quiet         less output
@@ -49,6 +53,8 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1; shift ;;
         --aok-bridge) BRIDGE=1; shift ;;
         --no-bridge) BRIDGE=0; shift ;;
+        --host-socket) HOST_SOCKET_OPT=$2; shift 2 ;;
+        --host-socket=*) HOST_SOCKET_OPT=${1#*=}; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --quiet) QUIET=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -68,7 +74,9 @@ if [ "$UNINSTALL" = 1 ]; then
     aokwl_bridge_remove "$ROOTFS"
     rm -f "$WL_DIR"/libaok-pixman.so "$WL_DIR"/libaok-wl-release-guard.so \
           "$WL_DIR"/install-state "$WL_DIR"/*.sh "$WL_BIN"/aok-wl-session "$WL_BIN"/aok-wl-doctor \
-          "$WL_BIN"/aok-wl-compositor "$WL_DIR"/aok-bridge.state "$WL_PROFILE"
+          "$WL_BIN"/aok-wl-compositor "$WL_DIR"/aok-bridge.state "$WL_PROFILE" \
+          "$WL_HOST_CONF"
+    rm -f "$TARGET_ROOT/etc/aok-wl-host"
     rm -rf "$WL_DIR"/src
     rm -rf "$WL_DIR"/state "$WL_SHARE" "$WL_MARKER"
     [ -d "$TARGET_ROOT$RC_DIR" ] && rm -rf "$TARGET_ROOT$RC_DIR"
@@ -138,10 +146,16 @@ if [ "$BRIDGE" = 1 ]; then
     aokwl_bridge_install "$ROOTFS" "$HERE/bin/aok-wl-compositor" \
         || warn "AOK bridge did not install completely"
 fi
+if [ -n "$HOST_SOCKET_OPT" ]; then
+    printf '%s\n' "$HOST_SOCKET_OPT" > "$TARGET_ROOT/etc/aok-wl-host" \
+        || warn "could not write $TARGET_ROOT/etc/aok-wl-host"
+    note "native host socket recorded: $HOST_SOCKET_OPT (/etc/aok-wl-host)"
+fi
 {
     echo "$WL_BIN/aok-wl-session"
     echo "$WL_BIN/aok-wl-doctor"
     echo "$WL_BIN/aok-wl-compositor"
+    [ -f "$TARGET_ROOT/etc/aok-wl-host" ] && echo "$TARGET_ROOT/etc/aok-wl-host"
     for _f in setup.sh session.sh common.sh detect.sh packages.sh accelerate.sh bridge.sh \
               libaok-pixman.so libaok-wl-release-guard.so install-state aok-bridge.state; do
         echo "$WL_DIR/$_f"

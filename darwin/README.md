@@ -1,0 +1,148 @@
+# AOKWayland — native Darwin Wayland host
+
+A Wayland server that runs natively on iOS/Darwin. Wayland clients in **any
+installed rootfs** (Devuan, Alpine, Arch, native — anything with libwayland
+clients: foot, GTK, Qt, SDL, …) connect to its unix socket and get a display,
+pointer and keyboard; the host draws the output with Metal and feeds input from
+UIKit. No Linux compositor, no VNC, no app-private kernel transport: the
+rootfs only needs `WAYLAND_DISPLAY` pointing at the socket.
+
+```
+rootfs clients (foot, gtk, qt, …)         iOS app
+  libwayland-client                         AOKWayland.framework
+        │  unix socket (wl_display, wl_shm, wl_seat, xdg-shell)
+        ▼                                         │
+  /tmp/aokwl-darwin.sock ───────────────►  AOKWaylandCore (C11, portable)
+                                                 │ present(frame: BGRA pixels)
+                                            AWLHost ──► AWLView
+                                                 │          CAMetalLayer + MTLTexture
+                                            touch / keys ◄── UIKit
+```
+
+## What is in this directory
+
+| path | what |
+|---|---|
+| `Sources/AOKWaylandCore/` | portable POSIX C11 Wayland server: no libwayland, no dependency beyond libc (`include/aokwl/aokwl.h` is the public C API) |
+| `Sources/AOKWaylandDarwin/` | Objective-C framework layer: `AWLHost` (owns the core, delegate for frames, input API), `AWLView` (UIView + CAMetalLayer, aspect-fit, touch/gestures/hardware + software keyboard) |
+| `Tests/` | a test server driver (`aokwl_test_server.c`, writes frames as PPM, injects input), a real libwayland client (`wltest_client.c`, xdg-shell + wl_shm) and a raw wire-protocol client (`wlraw_client.py`) |
+| `ExampleApp/` | minimal SwiftUI host app (`AWLDemo`) depending on this package; has `xtool.yml` |
+| `Tools/` | `gen-keymap.c` (generates the embedded xkb keymap), `build-xcframework.sh` |
+
+Tests live in the repository root: `tests/test-darwin-core.sh` (libwayland
+client; needs a kernel that passes SCM_RIGHTS) and
+`tests/test-darwin-core-nofd.sh` (raw wire client; runs anywhere, including
+sandboxes that drop socket ancillary data).
+
+## Protocol implemented
+
+- `wl_display` (sync, get_registry, delete_id, error), `wl_registry` (bind)
+- `wl_callback` (frame callbacks and sync)
+- `wl_compositor` / `wl_surface` / `wl_region`: attach, damage, frame, commit,
+  set_buffer_scale, destroy; NULL attach unmaps
+- `wl_shm` / `wl_shm_pool` / `wl_buffer`: ARGB8888 and XRGB8888, fd passed with
+  SCM_RIGHTS, pool mapped read-only, `wl_buffer.release` after each commit
+- `wl_seat` / `wl_pointer` / `wl_keyboard` / `wl_output`: pointer enter/leave/
+  motion/button/axis/frame; keyboard keymap (xkb text v1, US layout, 65 KB,
+  passed as an fd), enter/leave/key/modifiers/repeat_info; seat capabilities
+  and name; output geometry/mode/scale/done
+- `xdg_wm_base` / `xdg_surface` / `xdg_toplevel` / `xdg_positioner` /
+  `xdg_popup`: toplevel configure at output size (re-sent on resize),
+  configure/ack, title/app-id/parent/etc. accepted; popups are created and
+  ignored
+
+Not implemented (first cut): `wl_data_device` (clipboard / drag and drop),
+`wl_touch`, `wl_subcompositor`, dmabuf buffers, EGL/Vulkan buffer sharing,
+multiple outputs or windows (one fullscreen output; a committed surface is
+scaled to it), server-side decorations and popup positioning, non-US keymaps.
+
+## C API (`aokwl/aokwl.h`)
+
+```c
+aokwl_server *s = aokwl_server_create(1179, 2556);
+aokwl_backend be = { .ctx = self, .present = on_frame, .resized = on_resize };
+aokwl_server_set_backend(s, &be);
+aokwl_server_listen(s, "/path/to/aokwl-darwin.sock");
+for (;;) aokwl_server_step(s, 16);        /* or aokwl_server_run(s) */
+aokwl_server_pointer_motion(s, 100, 200);
+aokwl_server_pointer_button(s, 0x110, 1);   /* left down */
+aokwl_server_keyboard_key(s, 30, 1);        /* KEY_A down */
+aokwl_server_resize(s, 828, 1792);
+```
+
+`present` receives a borrowed `aokwl_frame` (BGRA8888, stride in pixels, new
+`serial` per frame). The core is single-threaded: call `step` and all input
+functions on one thread (the main thread in `AWLView`).
+
+## Objective-C / Swift
+
+```objc
+AWLHost *host = [[AWLHost alloc] initWithSocketPath:@"/tmp/aokwl-darwin.sock"
+                                               width:1179 height:2556];
+host.delegate = self;
+[host startWithError:&error];
+AWLView *view = [[AWLView alloc] initWithFrame:self.view.bounds host:host];
+[self.view addSubview:view];        // steps the host on a CADisplayLink
+```
+
+`AWLView` presents the newest frame aspect-fit (nearest-neighbour scaled),
+maps one-finger drags to the left pointer button, a two-finger pan to the
+scroll axis, a two-finger tap to the right button; hardware keys become evdev
+key codes through the HID usage table; the on-screen keyboard (`UIKeyInput`)
+types US-layout characters as key presses.
+
+From Swift: `import AOKWaylandDarwin` (product `AOKWayland`).
+
+## Building
+
+The framework is a SwiftPM package (iOS 15+, ARC), usable as a local package
+from Xcode, or with `xtool`:
+
+```sh
+# Xcode: File > Add Package Dependencies > Add Local… → this directory,
+#        link product AOKWayland, or open Package.swift.
+# xtool (example app):
+cd ExampleApp && xtool dev           # needs xtool setup + Darwin Swift SDK + a device
+# XCFramework (macOS + Xcode):
+sh Tools/build-xcframework.sh        # writes dist/AOKWayland.xcframework
+```
+
+The portable core builds and is tested without any Apple toolchain:
+
+```sh
+cc -std=c11 -O2 -fPIC -shared -I Sources/AOKWaylandCore/include \
+   Sources/AOKWaylandCore/core.c Sources/AOKWaylandCore/protocol.c -o libaokwl.so
+```
+
+## Rootfs side (any installed filesystem)
+
+Nothing has to be installed in the rootfs beyond what its Wayland clients
+already use. Point `WAYLAND_DISPLAY` at the socket:
+
+```sh
+export WAYLAND_DISPLAY=/tmp/aokwl-darwin.sock     # absolute path is used as-is
+foot                                               # or any xdg-shell client
+```
+
+With `aok-wl-accel` installed in the rootfs, record the socket once and
+`aok-wl-session` exports it for every session instead of starting a guest
+compositor:
+
+```sh
+aokwl-install --rootfs /path/to/rootfs --host-socket /tmp/aokwl-darwin.sock
+# writes /etc/aok-wl-host; also: AOK_WL_HOST_SOCKET=... aok-wl-session
+aok-wl-session -- my-program
+```
+
+In AOK-Workstation's layout the socket lives at a host path inside the booted
+rootfs (e.g. `<rootfs>/tmp/aokwl-darwin.sock`), and the guest sees it as
+`/tmp/aokwl-darwin.sock`; `AWLHost` is given the host path.
+
+## Limits of the sandbox tests
+
+This repository's CI and the iSH sandbox have no Apple SDK, so the Objective-C
+files are compiled by SwiftPM/Xcode on a Mac, not here. The C core is built
+with `-Wall -Wextra -Werror` and driven end to end by `tests/test-darwin-core.sh`
+(libwayland-client + wl_shm fds) on kernels that pass SCM_RIGHTS, and by
+`tests/test-darwin-core-nofd.sh` (raw wire client, `-DAOKWL_TEST_HOOKS`) on
+kernels that do not.

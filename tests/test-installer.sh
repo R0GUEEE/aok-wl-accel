@@ -58,6 +58,14 @@ ck "prefix: session under /opt/x/bin" "$([ -x "$T/c2/opt/x/bin/aok-wl-session" ]
 ck "prefix: runtime under /opt/x/lib" "$([ -f "$T/c2/opt/x/lib/aok-wl/libaok-pixman.so" ] && echo y || echo n)" y
 ck "prefix: nothing under /usr/local" "$([ -e "$T/c2/usr/local/lib/aok-wl" ] && echo y || echo n)" n
 
+# 2b. --host-socket records the native Darwin host socket for aok-wl-session
+sh tests/fixtures/mkrootfs.sh "$T/c2h" alpine
+sh "$T/aokwl-install.sh" --rootfs "$T/c2h" --no-packages --no-shims --host-socket /tmp/aokwl-darwin.sock --quiet || fail=$((fail+1))
+ck "host-socket: /etc/aok-wl-host written" "$(cat "$T/c2h/etc/aok-wl-host" 2>/dev/null)" /tmp/aokwl-darwin.sock
+ck "host-socket: manifest lists it" "$(awk -v f="$T/c2h/etc/aok-wl-host" '$0==f{n++} END{print n+0}' "$T/c2h/etc/aok-wl-accel/manifest")" 1
+sh "$T/aokwl-install.sh" --rootfs "$T/c2h" --uninstall --quiet
+ck "host-socket: uninstall removes it" "$([ -e "$T/c2h/etc/aok-wl-host" ] && echo y || echo n)" n
+
 # 3. --no-shims
 sh tests/fixtures/mkrootfs.sh "$T/c3" arch
 sh "$T/aokwl-install.sh" --rootfs "$T/c3" --no-packages --no-shims --quiet || fail=$((fail+1))

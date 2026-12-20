@@ -32,6 +32,7 @@ TLIBC=$(sed -n 's/^LIBC=//p' "$STATE" 2>/dev/null || echo unknown)
 # AOK bridge: wrappers are plain names, patched files are root-relative paths
 BRIDGE_W=$(sed -n 's/^WRAPPER=//p' "$LIBDIR/aok-bridge.state" 2>/dev/null | tr '\n' ' '); BRIDGE_W=${BRIDGE_W% }
 BRIDGE_P=$(sed -n 's/^PATCHED=//p' "$LIBDIR/aok-bridge.state" 2>/dev/null | tr '\n' ' '); BRIDGE_P=${BRIDGE_P% }
+HOST_SOCKET=$(aokwl_host_socket 2>/dev/null || true)
 
 if [ "$JSON" = 1 ]; then
     cat <<JSON
@@ -50,7 +51,8 @@ if [ "$JSON" = 1 ]; then
   "gpu_probe": "$PROBE",
   "renderer": "$RENDERER",
   "bridge_wrappers": "$BRIDGE_W",
-  "bridge_patched": "$BRIDGE_P"
+  "bridge_patched": "$BRIDGE_P",
+  "host_socket": "$HOST_SOCKET"
 }
 JSON
     exit 0
@@ -67,3 +69,4 @@ echo "  compositor    : $COMPOSITOR"
 echo "  gpu probe     : $PROBE"
 echo "  renderer      : $RENDERER"
 echo "  bridge        : wrappers=[${BRIDGE_W}] patched=[${BRIDGE_P}]"
+echo "  host socket   : ${HOST_SOCKET:-(none: guest compositor)}"

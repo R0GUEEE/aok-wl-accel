@@ -51,6 +51,43 @@ aokwl_session_setup() {
     printf '%s\n' "$AOK_WL_RENDERER"
 }
 
+# aokwl_host_socket : the native Darwin Wayland host's socket path, when the
+# app/rootfs provides one. AOK_WL_HOST_SOCKET wins; then the first line of
+# AOK_WL_HOST_CONF (/etc/aok-wl-host, written by aokwl-install --host-socket).
+aokwl_host_socket() {
+    if [ -n "${AOK_WL_HOST_SOCKET:-}" ]; then
+        printf '%s\n' "$AOK_WL_HOST_SOCKET"
+        return 0
+    fi
+    _hc=${AOK_WL_HOST_CONF:-/etc/aok-wl-host}
+    if [ -r "$_hc" ]; then
+        _hs=$(sed -n '1p' "$_hc" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^SOCKET=//')
+        if [ -n "$_hs" ]; then
+            printf '%s\n' "$_hs"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# aokwl_session_setup_host SOCKET : environment for clients of the native
+# Darwin host (any rootfs: nothing but libwayland-client is needed there).
+aokwl_session_setup_host() {
+    _hsock=$1
+    case "$_hsock" in
+        /*) ;;
+        *) _uid=$(id -u 2>/dev/null || echo 0); : "${XDG_RUNTIME_DIR:=/tmp/aok-wl-$_uid}"; _hsock="$XDG_RUNTIME_DIR/$_hsock" ;;
+    esac
+    _huid=$(id -u 2>/dev/null || echo 0)
+    : "${XDG_RUNTIME_DIR:=/tmp/aok-wl-$_huid}"
+    mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+    export XDG_RUNTIME_DIR
+    export XDG_SESSION_TYPE=wayland
+    export WAYLAND_DISPLAY="$_hsock"
+    export AOK_WL_HOST=darwin
+    printf '%s\n' "$_hsock"
+}
+
 # aokwl_session_ready : write the ready marker the app polls
 aokwl_session_ready() {
     _f=${AOK_WL_READY_FILE:-$XDG_RUNTIME_DIR/aok-wl.ready}

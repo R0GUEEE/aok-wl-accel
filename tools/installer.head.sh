@@ -28,6 +28,10 @@
 #                     runs through the installed aok-wl-session
 #   --no-bridge       do not install the AOK bridge (auto: when the rootfs has
 #                     /AOK/tools, /etc/aok-*, or a start-wayland.sh)
+#   --host-socket PATH  record a native Darwin Wayland host socket (AOKWayland
+#                     framework on iOS) in /etc/aok-wl-host: aok-wl-session then
+#                     exports WAYLAND_DISPLAY=PATH for clients in this rootfs
+#                     instead of starting a guest compositor
 #   --force           rebuild shims even when present, reinstall packages
 #   --uninstall       remove everything this script installed into the root
 #   --dry-run         print what would happen
