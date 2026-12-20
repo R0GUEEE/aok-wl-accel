@@ -158,12 +158,21 @@ compositor, no VNC:
   # or: AOK_WL_HOST_SOCKET=/tmp/aokwl-darwin.sock aok-wl-session --dry-run
   ```
 
+Protocol coverage: `wl_compositor`/`wl_surface`, `wl_shm`, `wl_seat` +
+pointer/keyboard/touch, `wl_output`, `xdg_wm_base`, `wl_data_device_manager`
+clipboard (client selections + host clipboard source), `wl_subcompositor`/
+`wl_subsurface`.
+
 `darwin/README.md` covers the protocol subset, the C API, the Objective-C /
 Swift API, building (SwiftPM local package, `xtool` example app,
-`Tools/build-xcframework.sh`) and the limits. The C core is tested here by
-`tests/test-darwin-core.sh` (real libwayland client, where SCM_RIGHTS works)
-and `tests/test-darwin-core-nofd.sh` (raw wire-protocol client, runs
-everywhere).
+`Tools/build-xcframework.sh`, and a pure-Python `xip-extract-sdk.py` +
+clang/ld64.lld `build-objc-demo.sh` path that needs no Xcode) and the limits.
+The C core is tested by `tests/test-darwin-core.sh` (real libwayland client,
+where SCM_RIGHTS works), `tests/test-darwin-core-nofd.sh` (raw wire-protocol
+client, runs everywhere), `tests/test-darwin-selftest.sh` (the demo app's own
+loopback self-test client) and, opt-in, `tests/test-darwin-qemu-fd.sh`
+(`AOKWL_QEMU_FD=1`: boots a small Alpine kernel in qemu-system-aarch64 to
+exercise the fd-passing paths with a real kernel).
 
 ## Layout
 
