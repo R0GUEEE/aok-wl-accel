@@ -32,12 +32,40 @@ rootfs clients (foot, gtk, qt, …)         iOS app
 Tests live in the repository root: `tests/test-darwin-core.sh` (libwayland
 client; needs a kernel that passes SCM_RIGHTS),
 `tests/test-darwin-core-nofd.sh` (raw wire client; runs anywhere, including
-sandboxes that drop socket ancillary data) and `tests/test-darwin-selftest.sh`
+sandboxes that drop socket ancillary data), `tests/test-darwin-selftest.sh`
 (the demo's `AWLSelfTest.c` against the core on Linux via
 `darwin/Tests/selftest_harness.c`; fd-passing mode when available, else the
-core's test hooks with only the keymap-fd check expected to fail).
+core's test hooks with only the keymap-fd check expected to fail),
+`tests/test-darwin-robust.sh` (malformed wire input: truncated headers,
+impossible sizes, unknown ids, undefined opcodes, out-of-range shm buffers,
+double destroys, oversized strings; the server must answer with the right
+`wl_display.error` and keep serving valid clients) and `tests/test-darwin-dnd.sh`
+(drag and drop flow: `darwin/Tests/wldnd_client.py` drives the test server's
+stdin input channel while a raw client drags).
+
+Real-kernel fd-passing validation without a CI runner:
+`tests/test-darwin-qemu-fd.sh` (opt-in, `AOKWL_QEMU_FD=1`) boots a tiny Alpine
+virt kernel + custom initramfs (`darwin/Tools/qemu-fd-initramfs.py`) in
+`qemu-system-aarch64` (TCG, no KVM), runs the self-test harness and the
+libwayland client there, and checks that the keymap fd, the wl_shm fds, the
+clipboard `receive`/`send`/echo round-trips and the rest behave on a kernel
+whose unix sockets really pass SCM_RIGHTS. The guest also runs the repo's
+shell-only tests (`tests/test-session.sh`, `tests/test-detect.sh`) against its
+busybox/musl userland (the initramfs carries `lib/`, `bin/`, `tests/` under
+`/repo`). About two minutes; downloads the 9.7 MB netboot kernel once
+(`/tmp/vmlinuz-virt`, or set `AOKWL_QEMU_KERNEL`). AddressSanitizer is not
+usable in the iSH sandbox (its shadow-memory reservation fails there), so the
+robustness test relies on protocol assertions rather than a sanitizer.
 
 ## Protocol implemented
+
+Source files: `core.c` (server, client I/O, object table, events, input
+injection), `protocol.c` (display/registry/compositor/shm/surface/output/seat/
+pointer/keyboard/touch), `xdg_shell.c`, `data_device.c` (clipboard + drag and
+drop + host clipboard source), `subcompositor.c`. Every interface table
+carries its request count: a request opcode the interface does not define is a
+`wl_display.error` (invalid method) and the client is disconnected, like any
+other protocol violation (malformed size, unknown object id).
 
 - `wl_display` (sync, get_registry, delete_id, error), `wl_registry` (bind)
 - `wl_callback` (frame callbacks and sync)
@@ -75,10 +103,26 @@ core's test hooks with only the keymap-fd check expected to fail).
   children above their parent in list order. `set_sync`/`set_desync` are
   accepted (composition is always immediate).
 
-Not implemented: drag and drop (only clipboard), dmabuf buffers,
-EGL/Vulkan buffer sharing, multiple outputs or windows (one fullscreen
-output; a committed surface is scaled to it), server-side decorations and
-popup positioning, non-US keymaps.
+- drag and drop (v3 actions, single target): `wl_data_device.start_drag(source,
+  origin, icon, serial)` sends the surface's client (the target) a drag
+  `wl_data_offer` (`data_offer` + one `offer` per mime type), `source_actions`
+  when the source set actions, and `enter(serial, surface, x, y, offer)` at the
+  pointer position; pointer motion while dragging becomes
+  `wl_data_device.motion`; releasing the dragging button sends `drop` to the
+  target and `wl_data_source.dnd_drop_performed` to the source; the target's
+  `accept`/`set_actions` negotiate the action (`wl_data_offer.action` +
+  `wl_data_source.action`), `receive` forwards the fd to the source's
+  `wl_data_source.send`, and `finish` sends `wl_data_source.action` +
+  `dnd_finished`, `wl_data_device.leave` and deletes the drag offer. A source
+  destroyed, target device gone or offer destroyed mid-drag cancels it
+  (`wl_data_source.cancelled`, `leave`). The icon surface is accepted and not
+  drawn; drags begin only with `start_drag`.
+
+Not implemented: multi-client drag targets (a drag's target is the client
+owning the mapped toplevel under the pointer; DnD icons are not drawn),
+dmabuf buffers, EGL/Vulkan buffer sharing, multiple outputs or windows (one
+fullscreen output; a committed surface is scaled to it), server-side
+decorations and popup positioning, non-US keymaps.
 
 ## C API (`aokwl/aokwl.h`)
 
@@ -121,8 +165,12 @@ From Swift: `import AOKWaylandDarwin` (product `AOKWayland`).
 pointer (left button), a two-finger pan is `wl_pointer.axis`, a two-finger tap
 the right button. `sendsTouches = YES` — every finger becomes a `wl_touch`
 point (`touchDown/Move/Up` with an id that stays with that finger until it
-lifts; `touchCancel` on system cancellation) and the pointer gestures are
-disabled.
+lifts; `touchCancel` on system cancellation, ids from 10 up) and the pointer
+gestures are disabled. With `pinchSendsTwoPointTouch = YES` as well, a
+two-finger pinch becomes one two-point touch sequence — `down` on ids 2 and 3
+when the pinch begins, `move` for both as it changes, `up` on both when it
+ends (`touchCancel` if the system cancels it) — while a single finger stays
+one touch point.
 
 Clipboard and touch on `AWLHost`: `-setClipboardText:` / `-clipboardText` /
 `-fetchClipboard` / `clipboardSerial` (the host clipboard source, and pulling
@@ -162,7 +210,12 @@ Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
   to every client) and **Paste from client** (`[host fetchClipboard]`, the
   host asks the selection owner for its text and shows what arrived). The
   settings panel also has **TOUCH INPUT → Send touches as wl_touch**, stored
-  in `NSUserDefaults` (`awl.touchMode`) and applied to `AWLView.sendsTouches`.
+  in `NSUserDefaults` (`awl.touchMode`) and applied to `AWLView.sendsTouches`,
+  and **Pinch = two-point touch (ids 2, 3)** (`awl.pinchTouch`,
+  `AWLView.pinchSendsTwoPointTouch`). Recent clipboard texts (up to 8, kept in
+  `NSUserDefaults` `awl.clipboardHistory` as the clipboard serial changes)
+  appear as tappable chips under the buttons; the status bar shows the
+  clipboard serial (`clip N`).
 - **Self-test** (bottom-left) runs `AWLSelfTest.c`, a loopback Wayland wire
   client on a background thread against this host's own socket: it binds the
   globals, creates a toplevel, waits for the configure, acks it, allocates a
@@ -174,7 +227,8 @@ Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
   `xdg configure`, `frame committed`, `keyboard enter`, pointer enter/motion/
   button/axis, `keyboard key 30`, `keyboard modifiers`, `pointer frame`,
   `no wl_display.error`, `no unknown events`) and a `PASSED`/`FAILED (N
-  failed)` heading; the same report goes to NSLog. Injecting input is
+  failed)` heading; the same report goes to NSLog. **Copy report** (top-right
+  of the panel) puts the report text on the pasteboard. Injecting input is
   dispatched to the main thread (where the host is stepped); the test thread
   only reads and writes its own socket. Beyond pointer/keyboard it checks:
   `wl_touch` down/motion/up/frame from an injected touch sequence; the host
@@ -231,7 +285,7 @@ The portable core builds and is tested without any Apple toolchain:
 
 ```sh
 cc -std=c11 -O2 -fPIC -shared -I Sources/AOKWaylandCore/include \
-   Sources/AOKWaylandCore/core.c Sources/AOKWaylandCore/protocol.c -o libaokwl.so
+   Sources/AOKWaylandCore/{core,protocol,xdg_shell,data_device,subcompositor}.c -o libaokwl.so
 ```
 
 ## Rootfs side (any installed filesystem)

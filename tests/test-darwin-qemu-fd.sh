@@ -29,8 +29,8 @@ trap 'rm -rf "$T"' EXIT INT TERM
 CORE=darwin/Sources/AOKWaylandCore
 mkdir -p "$T/bin"
 cc -std=c11 -O1 -I "$CORE/include" -I darwin/ObjCDemo darwin/Tests/selftest_harness.c \
-   darwin/ObjCDemo/AWLSelfTest.c "$CORE/core.c" "$CORE/protocol.c" -lpthread -o "$T/bin/harness_norm" || { echo "FAIL harness build"; exit 1; }
-cc -std=c11 -O1 -I "$CORE/include" "$CORE/core.c" "$CORE/protocol.c" darwin/Tests/aokwl_test_server.c -o "$T/bin/server_s" || { echo "FAIL server build"; exit 1; }
+   darwin/ObjCDemo/AWLSelfTest.c "$CORE/core.c" "$CORE/protocol.c" "$CORE/xdg_shell.c" "$CORE/data_device.c" "$CORE/subcompositor.c" -lpthread -o "$T/bin/harness_norm" || { echo "FAIL harness build"; exit 1; }
+cc -std=c11 -O1 -I "$CORE/include" "$CORE/core.c" "$CORE/protocol.c" "$CORE/xdg_shell.c" "$CORE/data_device.c" "$CORE/subcompositor.c" darwin/Tests/aokwl_test_server.c -o "$T/bin/server_s" || { echo "FAIL server build"; exit 1; }
 wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml "$T/xdg-shell-client-protocol.h" || exit 1
 wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml "$T/xdg.c" || exit 1
 cc -O1 -I "$T" darwin/Tests/wltest_client.c "$T/xdg.c" -lwayland-client -o "$T/bin/client_s" || { echo "FAIL client build"; exit 1; }
@@ -55,11 +55,24 @@ echo "--- server.log"
 cat /tmp/server.log
 echo "--- client.log"
 cat /tmp/client.log
+if [ -d /repo/tests ]; then
+    echo "=== GUEST SHELL SUITE ==="
+    cd /repo || exit 1
+    for t in tests/test-session.sh tests/test-detect.sh; do
+        sh "$t" > /tmp/suite.out 2>&1
+        grc=$?
+        echo "GUEST-TEST $t rc=$grc"
+        if [ $grc -ne 0 ]; then cat /tmp/suite.out; else tail -1 /tmp/suite.out; fi
+    done
+    echo "=== GUEST SHELL SUITE END ==="
+fi
 echo "=== AOKWL QEMU VALIDATION END ==="
 poweroff -f
 INIT
 chmod +x "$T/init"
-python3 darwin/Tools/qemu-fd-initramfs.py "$T/init" "$T/bin" "$T/initramfs.cpio.gz" >/dev/null || { echo "FAIL initramfs"; exit 1; }
+mkdir -p "$T/extra"
+cp -r lib bin tests "$T/extra/" 2>/dev/null || true
+python3 darwin/Tools/qemu-fd-initramfs.py "$T/init" "$T/bin" "$T/initramfs.cpio.gz" "$T/extra" >/dev/null || { echo "FAIL initramfs"; exit 1; }
 
 KERNEL=${AOKWL_QEMU_KERNEL:-/tmp/vmlinuz-virt}
 if [ ! -s "$KERNEL" ]; then
@@ -67,7 +80,7 @@ if [ ! -s "$KERNEL" ]; then
     curl -fsSL -o "$KERNEL" https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot/vmlinuz-virt || { echo "skip: kernel download failed"; exit 0; }
 fi
 echo "booting the validation VM (TCG)..."
-timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256 -smp 1 -nographic -no-reboot \
+timeout 700 qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256 -smp 1 -nographic -no-reboot \
     -kernel "$KERNEL" -initrd "$T/initramfs.cpio.gz" \
     -append "console=ttyAMA0 rdinit=/init panic=-1" > "$T/qemu.log" 2>&1
 L=$(cat "$T/qemu.log")
@@ -89,5 +102,10 @@ ck "libwayland client: keymap fd + xkb head" "$(has "$L" 'keymap format=1 size=6
 ck "libwayland client: pointer input" "$(has "$L" 'pointer-enter x=40.00 y=30.00' && echo y || echo n)" y
 ck "libwayland client: resize configure" "$(has "$L" 'toplevel-configure w=400 h=300' && echo y || echo n)" y
 ck "test server: two frames, injection, resize" "$(has "$L" 'DONE clients=0 frames=2 injected=1 resized=1' && echo y || echo n)" y
+# the repo's shell-only tests, run by the guest kernel
+ck "guest suite: test-session.sh passed on a real kernel" "$(has "$L" 'GUEST-TEST tests/test-session.sh rc=0' && echo y || echo n)" y
+ck "guest suite: test-detect.sh passed on a real kernel" "$(has "$L" 'GUEST-TEST tests/test-detect.sh rc=0' && echo y || echo n)" y
+ck "guest suite: two 'all passed' from the guest" "$(printf '%s\n' "$L" | tr -d '\r' | awk '/^all passed$/ { n++ } END { print n + 0 }')" 2
+ck "guest suite: completed" "$(has "$L" '=== GUEST SHELL SUITE END ===' && echo y || echo n)" y
 
 [ "$fail" = 0 ] && echo "all passed" || { echo "$fail failed"; exit 1; }

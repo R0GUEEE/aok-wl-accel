@@ -254,7 +254,7 @@ void awk_rd_skip(struct awk_cursor *c, size_t n) { c->pos += n; }
 
 /* ---- writing to a client -------------------------------------------------- */
 void awk_flush(struct awk_client *cl) {
-    if (cl->dead) return;
+    if (cl->dead) return; /* a closing client only gets its final error (step()) */
     while (cl->out_off < cl->out_len) {
         size_t end = cl->out_len;
         int usefd = -1;
@@ -487,6 +487,11 @@ static int client_dispatch(struct awk_client *cl) {
             cl->dead = true;
             break;
         }
+        if (obj->iface->request_count > 0 && (int)opcode >= obj->iface->request_count) {
+            awk_display_error(cl, id, 1 /* invalid method */, "unknown opcode");
+            cl->dead = true;
+            break;
+        }
         struct awk_cursor c;
         c.data = cl->in + cl->in_off + 8;
         c.len = size - 8;
@@ -679,6 +684,16 @@ int aokwl_server_step(aokwl_server *s, int timeout_ms) {
         if (!cl->dead && rev & POLLOUT) awk_flush(cl);
         if (!cl->dead && cl->out_len > cl->out_off) awk_flush(cl);
     }
+    /* clients about to be closed still get their final wl_display.error */
+    for (int i = 0; i < nc; i++) {
+        struct awk_client *cl = cls[i];
+        if (cl->dead && cl->out_len > cl->out_off) {
+            bool was_dead = cl->dead;
+            cl->dead = false;
+            awk_flush(cl);
+            cl->dead = was_dead || cl->dead;
+        }
+    }
     /* remove dead clients */
     struct awk_client *c = s->clients;
     while (c) {
@@ -830,6 +845,7 @@ void aokwl_server_pointer_motion(aokwl_server *s, double x, double y) {
         }
         awk_flush(c);
     }
+    awk_dnd_pointer_motion(s, x, y);
 }
 
 void aokwl_server_pointer_button(aokwl_server *s, uint32_t button, int pressed) {
@@ -849,6 +865,7 @@ void aokwl_server_pointer_button(aokwl_server *s, uint32_t button, int pressed) 
         }
         awk_flush(c);
     }
+    awk_dnd_pointer_button(s, pressed);
 }
 
 void aokwl_server_pointer_axis(aokwl_server *s, uint32_t axis, double value) {

@@ -32,8 +32,9 @@ CFLAGS="-target $TARGET -isysroot $SDK -O2 -fobjc-arc -fblocks -Wall -Wno-unused
  -I$SRC/AOKWaylandCore/include -I$SRC/AOKWaylandDarwin/include/AOKWayland -I$HERE/ObjCDemo"
 
 echo "==> compiling core"
-clang $CFLAGS -std=c11 -c "$SRC/AOKWaylandCore/core.c" -o "$WORK/core.o"
-clang $CFLAGS -std=c11 -c "$SRC/AOKWaylandCore/protocol.c" -o "$WORK/protocol.o"
+for f in core protocol xdg_shell data_device subcompositor; do
+    clang $CFLAGS -std=c11 -c "$SRC/AOKWaylandCore/$f.c" -o "$WORK/$f.o"
+done
 echo "==> compiling framework (Objective-C)"
 clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLHost.m" -o "$WORK/AWLHost.o"
 clang $CFLAGS -c "$SRC/AOKWaylandDarwin/AWLView.m" -o "$WORK/AWLView.o"
@@ -54,7 +55,8 @@ ld64.lld -arch arm64 -platform_version ios 15.0 15.0 \
     -framework CoreGraphics \
     -lSystem \
     -adhoc_codesign \
-    "$WORK/core.o" "$WORK/protocol.o" "$WORK/AWLHost.o" "$WORK/AWLView.o" \
+    "$WORK/core.o" "$WORK/protocol.o" "$WORK/xdg_shell.o" "$WORK/data_device.o" "$WORK/subcompositor.o" \
+    "$WORK/AWLHost.o" "$WORK/AWLView.o" \
     "$WORK/AppDelegate.o" "$WORK/DemoViewController.o" "$WORK/SettingsViewController.o" \
     "$WORK/AWLSelfTest.o" "$WORK/main.o"
 

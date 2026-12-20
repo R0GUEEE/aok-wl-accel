@@ -18,7 +18,7 @@ trap 'rm -rf "$T"' EXIT INT TERM
 CORE=darwin/Sources/AOKWaylandCore
 
 cc -std=c11 -O1 -Wall -Wextra -Werror -DAOKWL_TEST_HOOKS -I "$CORE/include" \
-   "$CORE/core.c" "$CORE/protocol.c" darwin/Tests/aokwl_test_server.c -o "$T/server" 2>"$T/cc.err" \
+   "$CORE/core.c" "$CORE/protocol.c" "$CORE/xdg_shell.c" "$CORE/data_device.c" "$CORE/subcompositor.c" darwin/Tests/aokwl_test_server.c -o "$T/server" 2>"$T/cc.err" \
    || { cat "$T/cc.err"; echo "FAIL server build"; exit 1; }
 echo "ok   core built with test hooks"
 

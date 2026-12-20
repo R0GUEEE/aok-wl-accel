@@ -11,6 +11,7 @@
 #include "aokwl/aokwl.h"
 #include "AWLSelfTest.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,7 @@ static void *thread_main(void *p) {
 }
 
 int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN); /* a closed client socket must not kill the server process */
     snprintf(g_sock, sizeof(g_sock), "%s", argc > 1 ? argv[1] : "/tmp/aokwl-selftest.sock");
     int noserver = argc > 2 && !strcmp(argv[2], "noserver"); /* no socket: connect must fail */
     if (!noserver) {

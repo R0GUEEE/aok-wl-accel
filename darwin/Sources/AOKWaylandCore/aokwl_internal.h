@@ -51,7 +51,15 @@ struct awk_iface {
                    struct awk_cursor *c);
     /* Frees obj->data when the object is destroyed or the client leaves. */
     void (*free_data)(struct awk_client *cl, struct awk_obj *obj);
+    /* Number of requests the interface defines; an opcode at or beyond it is
+     * a protocol error (wl_display.error, invalid method). 0 = unchecked. */
+    int request_count;
 };
+
+/* protocol.c helpers used by the other protocol files */
+struct awk_obj *awk_new_obj(struct awk_client *cl, uint32_t id, const struct awk_iface *iface,
+                            void *data, uint32_t version);
+void awk_destroy_with_data(struct awk_client *cl, struct awk_obj *obj);
 
 /* object table per client: open-addressing hash on id, 0xffffffff = tombstone */
 struct awk_objtab {
@@ -182,6 +190,21 @@ struct awk_data_source {
     struct awk_obj *obj;     /* wl_data_source object (NULL for the host source) */
     char mimes[AWK_MAX_MIMES][AWK_MIME_LEN];
     int nmimes;
+    uint32_t dnd_actions;    /* wl_data_source.set_actions (v3): actions the source allows */
+};
+
+/* one drag-and-drop session: source client -> offer on the target's data device */
+struct awk_dnd {
+    bool active;
+    struct awk_client *source_cl;
+    struct awk_data_source *source;
+    struct awk_obj *offer_obj;            /* the wl_data_offer living in the target's table */
+    struct awk_client *target_cl;
+    struct awk_data_device *target_dev;
+    uint32_t serial;
+    uint32_t action;                      /* negotiated action (0 = none) */
+    bool accepted;
+    bool dropped;
 };
 
 struct awk_data_device {
@@ -233,6 +256,9 @@ struct aokwl_server {
     uint32_t proto_error_code;
     uint32_t proto_error_count;
 
+    /* drag and drop (wl_data_device.start_drag) */
+    struct awk_dnd dnd;
+
     /* clipboard */
     struct awk_data_device *data_devices;
     struct awk_data_source *selection;   /* current selection owner, or NULL */
@@ -267,7 +293,38 @@ void awk_display_error(struct awk_client *cl, uint32_t obj_id, uint32_t code, co
 void awk_destroy_obj(struct awk_client *cl, struct awk_obj *obj);
 void awk_flush(struct awk_client *cl);
 
-/* ---- protocol (protocol.c) ------------------------------------------------ */
+/* ---- protocol files (protocol.c, xdg_shell.c, data_device.c, subcompositor.c) */
+/* interface handlers and free hooks of the other protocol files */
+int xdg_wm_base_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                               struct awk_cursor *c);
+int xdg_positioner_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                  struct awk_cursor *c);
+void xdg_positioner_free_data(struct awk_client *cl, struct awk_obj *obj);
+int xdg_surface_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                               struct awk_cursor *c);
+void xdg_surface_free_data(struct awk_client *cl, struct awk_obj *obj);
+int xdg_toplevel_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                struct awk_cursor *c);
+void xdg_toplevel_free_data(struct awk_client *cl, struct awk_obj *obj);
+int xdg_popup_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                             struct awk_cursor *c);
+int wl_data_device_manager_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                          struct awk_cursor *c);
+int wl_data_source_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                  struct awk_cursor *c);
+void data_source_free_data(struct awk_client *cl, struct awk_obj *obj);
+int wl_data_device_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                  struct awk_cursor *c);
+void data_device_free_data(struct awk_client *cl, struct awk_obj *obj);
+int wl_data_offer_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                 struct awk_cursor *c);
+void data_offer_free_data(struct awk_client *cl, struct awk_obj *obj);
+int wl_subcompositor_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                    struct awk_cursor *c);
+int wl_subsurface_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                 struct awk_cursor *c);
+void subsurface_free_data(struct awk_client *cl, struct awk_obj *obj);
+
 extern const struct awk_iface awk_wl_display_iface;
 extern const struct awk_iface awk_wl_registry_iface;
 extern const struct awk_iface awk_wl_callback_iface;
@@ -303,5 +360,8 @@ void awk_send_configure(struct awk_client *cl, struct awk_surface *surf);
 void awk_selection_broadcast(struct aokwl_server *s);
 void awk_selection_owner_gone(struct aokwl_server *s, struct awk_data_source *src);
 void awk_clipboard_on_readable(struct aokwl_server *s);
+/* drag-and-drop progress hooks called from core.c input injection */
+void awk_dnd_pointer_motion(struct aokwl_server *s, double x, double y);
+void awk_dnd_pointer_button(struct aokwl_server *s, int pressed);
 
 #endif /* AOKWL_INTERNAL_H */

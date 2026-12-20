@@ -64,14 +64,17 @@ wayland-scanner client-header "$XSDG" "$T/xdg-shell-client-protocol.h" || exit 1
 wayland-scanner private-code "$XSDG" "$T/xdg-shell-protocol.c" || exit 1
 
 # the core must compile warning-free as strict C11
-if cc -std=c11 -O1 -Wall -Wextra -Werror -I "$CORE/include" -c "$CORE/core.c" -o "$T/core.o" 2>"$T/cc.err" \
-   && cc -std=c11 -O1 -Wall -Wextra -Werror -I "$CORE/include" -c "$CORE/protocol.c" -o "$T/protocol.o" 2>>"$T/cc.err"; then
-    echo "ok   core compiles as C11 -Wall -Wextra -Werror"
+core_ok=1
+for f in core protocol xdg_shell data_device subcompositor; do
+    cc -std=c11 -O1 -Wall -Wextra -Werror -I "$CORE/include" -c "$CORE/$f.c" -o "$T/$f.o" 2>>"$T/cc.err" || core_ok=0
+done
+if [ "$core_ok" = 1 ]; then
+    echo "ok   core compiles as C11 -Wall -Wextra -Werror (5 files)"
 else
     cat "$T/cc.err"; fail=$((fail+1))
 fi
 
-cc -std=c11 -O1 -I "$CORE/include" "$CORE/core.c" "$CORE/protocol.c" darwin/Tests/aokwl_test_server.c -o "$T/server" 2>"$T/cc2.err" || { cat "$T/cc2.err"; echo "FAIL server build"; exit 1; }
+cc -std=c11 -O1 -I "$CORE/include" "$CORE/core.c" "$CORE/protocol.c" "$CORE/xdg_shell.c" "$CORE/data_device.c" "$CORE/subcompositor.c" darwin/Tests/aokwl_test_server.c -o "$T/server" 2>"$T/cc2.err" || { cat "$T/cc2.err"; echo "FAIL server build"; exit 1; }
 # shellcheck disable=SC2046
 cc -O1 -I "$T" darwin/Tests/wltest_client.c "$T/xdg-shell-protocol.c" $(pkg-config --cflags --libs wayland-client) -o "$T/client" 2>"$T/cc3.err" || { cat "$T/cc3.err"; echo "FAIL client build"; exit 1; }
 echo "ok   test server and libwayland client built"

@@ -1,7 +1,7 @@
 /* aokwl_test_server.c — runs the AOKWayland core with a file backend.
  *
  *   aokwl_test_server --socket PATH --size WxH [--frame-out PREFIX]
- *                     [--inject] [--resize WxH] [--timeout SECONDS]
+ *                     [--inject] [--resize WxH] [--timeout SECONDS] [--linger]
  *
  * Present() writes frame-<serial>.ppm next to PREFIX. With --inject the first
  * presented frame triggers a scripted pointer/keyboard sequence; --resize
@@ -11,6 +11,7 @@
 
 #include "aokwl/aokwl.h"
 
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@ static int g_inject, g_did_inject;
 static int g_resize_w, g_resize_h, g_did_resize;
 static int g_resize_after = 1;
 static int g_present_count;
+static int g_linger;
 
 static void on_signal(int sig) {
     (void) sig;
@@ -90,6 +92,41 @@ static void on_resized(void *ctx, int w, int h) {
     fflush(stdout);
 }
 
+/* Commands on stdin (one per line), for tests that drive input at chosen
+ * moments:  motion X Y    button CODE STATE    key CODE STATE    touch ID X Y STATE */
+static void poll_stdin(void) {
+    static char buf[512];
+    static size_t len;
+    struct pollfd pf = {0, POLLIN, 0};
+    if (poll(&pf, 1, 0) <= 0) return;
+    ssize_t n = read(0, buf + len, sizeof(buf) - 1 - len);
+    if (n <= 0) return;
+    len += (size_t)n;
+    buf[len] = 0;
+    char *nl;
+    while ((nl = strchr(buf, '\n'))) {
+        *nl = 0;
+        double a, b;
+        unsigned code;
+        int st;
+        if (sscanf(buf, "motion %lf %lf", &a, &b) == 2) {
+            aokwl_server_pointer_motion(g_srv, a, b);
+        } else if (sscanf(buf, "button %u %d", &code, &st) == 2) {
+            aokwl_server_pointer_button(g_srv, code, st);
+        } else if (sscanf(buf, "key %u %d", &code, &st) == 2) {
+            aokwl_server_keyboard_key(g_srv, code, st);
+        } else if (sscanf(buf, "touch %d %lf %lf %d", &st, &a, &b, &code) == 4) {
+            if (code == 0) aokwl_server_touch_down(g_srv, st, a, b);
+            else if (code == 1) aokwl_server_touch_motion(g_srv, st, a, b);
+            else aokwl_server_touch_up(g_srv, st);
+        }
+        size_t used = (size_t)(nl + 1 - buf);
+        memmove(buf, nl + 1, len - used);
+        len -= used;
+        buf[len] = 0;
+    }
+}
+
 int main(int argc, char **argv) {
     const char *sock = NULL;
     int w = 320, h = 240, timeout_s = 10;
@@ -101,6 +138,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--resize") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &g_resize_w, &g_resize_h);
         else if (!strcmp(argv[i], "--resize-after") && i + 1 < argc) g_resize_after = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) timeout_s = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--linger")) g_linger = 1;
         else {
             fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 2;
@@ -142,11 +180,12 @@ int main(int argc, char **argv) {
     time_t start = time(NULL);
     int saw_client = 0;
     while (!g_stop) {
-        int r = aokwl_server_step(g_srv, 100);
+        poll_stdin();
+        int r = aokwl_server_step(g_srv, 20);
         if (r < 0) break;
         int n = aokwl_server_client_count(g_srv);
         if (n > 0) saw_client = 1;
-        if (saw_client && n == 0) break;
+        if (saw_client && n == 0 && !g_linger) break;
         if (time(NULL) - start > timeout_s) {
             printf("TIMEOUT\n");
             break;
