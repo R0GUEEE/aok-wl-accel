@@ -163,6 +163,31 @@ struct awk_seat_client {
     struct awk_obj *obj;
 };
 
+/* ---- clipboard (wl_data_device_manager) ---------------------------------- */
+#define AWK_MAX_MIMES 8
+#define AWK_MIME_LEN 64
+
+struct awk_data_source {
+    struct awk_client *cl;   /* owner; NULL for the server's own (host) source */
+    struct awk_obj *obj;     /* wl_data_source object (NULL for the host source) */
+    char mimes[AWK_MAX_MIMES][AWK_MIME_LEN];
+    int nmimes;
+};
+
+struct awk_data_device {
+    struct awk_data_device *next;
+    struct awk_client *cl;
+    struct awk_obj *obj;
+    struct awk_obj *offer;   /* wl_data_offer object last sent to this device, or NULL */
+};
+
+struct awk_data_offer {
+    struct awk_client *cl;
+    struct awk_obj *obj;
+    struct awk_data_source *source;
+    struct awk_data_device *device;
+};
+
 /* ---- server --------------------------------------------------------------- */
 struct aokwl_server {
     int width, height;
@@ -197,6 +222,19 @@ struct aokwl_server {
     char proto_error[160];
     uint32_t proto_error_code;
     uint32_t proto_error_count;
+
+    /* clipboard */
+    struct awk_data_device *data_devices;
+    struct awk_data_source *selection;   /* current selection owner, or NULL */
+    struct awk_data_source server_clip;  /* the host's own selection source */
+    char *clip_data;                     /* cached clipboard text (NUL-terminated) or NULL */
+    size_t clip_len;
+    unsigned clip_serial;
+    int clip_pipe_fd;                    /* read end of an in-flight fetch, or -1 */
+    char *clip_fetch_buf;
+    size_t clip_fetch_len, clip_fetch_cap;
+    bool selection_dirty;                /* broadcast the selection after dead clients are removed */
+    uint32_t server_id_counter;          /* ids for server-created objects (wl_data_offer) */
 };
 
 /* time in milliseconds, monotonic */
@@ -234,6 +272,10 @@ extern const struct awk_iface awk_wl_seat_iface;
 extern const struct awk_iface awk_wl_pointer_iface;
 extern const struct awk_iface awk_wl_keyboard_iface;
 extern const struct awk_iface awk_wl_touch_iface;
+extern const struct awk_iface awk_wl_data_device_manager_iface;
+extern const struct awk_iface awk_wl_data_source_iface;
+extern const struct awk_iface awk_wl_data_device_iface;
+extern const struct awk_iface awk_wl_data_offer_iface;
 extern const struct awk_iface awk_xdg_wm_base_iface;
 extern const struct awk_iface awk_xdg_positioner_iface;
 extern const struct awk_iface awk_xdg_surface_iface;
@@ -243,5 +285,11 @@ extern const struct awk_iface awk_xdg_popup_iface;
 /* protocol.c helpers used by core.c input functions and by surfaces */
 void awk_focus_surface(struct awk_client *cl, struct awk_surface *surf);
 void awk_send_configure(struct awk_client *cl, struct awk_surface *surf);
+/* clipboard helpers: broadcast the current selection to all data devices (a
+ * client source is skipped for its owner, whose offer becomes selection(NULL)),
+ * note an owner that went away, and drain an in-flight clipboard fetch */
+void awk_selection_broadcast(struct aokwl_server *s);
+void awk_selection_owner_gone(struct aokwl_server *s, struct awk_data_source *src);
+void awk_clipboard_on_readable(struct aokwl_server *s);
 
 #endif /* AOKWL_INTERNAL_H */

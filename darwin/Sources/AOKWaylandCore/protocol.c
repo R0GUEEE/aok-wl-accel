@@ -44,6 +44,7 @@ static const struct awk_global aokwl_globals[] = {
     {3, "wl_seat", 5},
     {4, "wl_output", 2},
     {5, "xdg_wm_base", 2},
+    {6, "wl_data_device_manager", 3},
 };
 
 static int wl_display_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
@@ -112,8 +113,8 @@ static int wl_registry_request(struct awk_client *cl, struct awk_obj *obj, uint3
         if (version < 1) version = 1;
         struct awk_obj *o = new_obj(cl, id, &awk_wl_seat_iface, NULL, version);
         if (!o) break;
-        awk_ev_begin(cl, id, 0); /* wl_seat.capabilities: pointer|keyboard */
-        awk_ev_u32(cl, 3);
+        awk_ev_begin(cl, id, 0); /* wl_seat.capabilities: pointer|keyboard|touch */
+        awk_ev_u32(cl, 7);
         awk_ev_end(cl);
         if (version >= 2) {
             awk_ev_begin(cl, id, 1); /* wl_seat.name */
@@ -156,6 +157,12 @@ static int wl_registry_request(struct awk_client *cl, struct awk_obj *obj, uint3
         if (version > 2) version = 2;
         if (version < 1) version = 1;
         new_obj(cl, id, &awk_xdg_wm_base_iface, NULL, version);
+        break;
+    }
+    case 6: { /* wl_data_device_manager */
+        if (version > 3) version = 3;
+        if (version < 1) version = 1;
+        new_obj(cl, id, &awk_wl_data_device_manager_iface, NULL, version);
         break;
     }
     default:
@@ -925,6 +932,397 @@ static int xdg_popup_request(struct awk_client *cl, struct awk_obj *obj, uint32_
     return 0;
 }
 
+/* ---- wl_data_device_manager (clipboard) ----------------------------------- */
+static uint32_t server_new_id(struct aokwl_server *s, struct awk_client *cl) {
+    for (int i = 0; i < 0x100000; i++) {
+        uint32_t id = 0xff000000u | (s->server_id_counter & 0xffffffu);
+        s->server_id_counter++;
+        if (!awk_obj_find(cl, id)) return id;
+    }
+    return 0;
+}
+
+static struct awk_obj *new_server_obj(struct awk_client *cl, const struct awk_iface *iface, void *data) {
+    uint32_t id = server_new_id(cl->s, cl);
+    if (!id) return NULL;
+    struct awk_obj *o = awk_obj_add(cl, id, iface, data);
+    if (o) o->version = (uint32_t)iface->version;
+    return o;
+}
+
+static void send_cancelled(struct awk_data_source *src) {
+    if (!src || !src->cl || !src->obj) return;
+    struct awk_client *cl = src->cl;
+    awk_ev_begin(cl, src->obj->id, 2); /* wl_data_source.cancelled */
+    awk_ev_end(cl);
+    awk_flush(cl);
+}
+
+static void data_offer_free_data(struct awk_client *cl, struct awk_obj *obj) {
+    (void) cl;
+    struct awk_data_offer *of = obj->data;
+    obj->data = NULL;
+    if (!of) return;
+    if (of->device && of->device->offer == obj) of->device->offer = NULL;
+    free(of);
+}
+
+static void data_source_free_data(struct awk_client *cl, struct awk_obj *obj) {
+    struct awk_data_source *src = obj->data;
+    obj->data = NULL;
+    if (!src) return;
+    struct aokwl_server *s = cl ? cl->s : NULL;
+    if (s && s->selection == src) awk_selection_owner_gone(s, src);
+    free(src);
+}
+
+static void data_device_free_data(struct awk_client *cl, struct awk_obj *obj) {
+    struct awk_data_device *dev = obj->data;
+    obj->data = NULL;
+    if (!dev) return;
+    struct aokwl_server *s = cl ? cl->s : NULL;
+    if (s) {
+        struct awk_data_device **pp = &s->data_devices;
+        while (*pp && *pp != dev) pp = &(*pp)->next;
+        if (*pp) *pp = dev->next;
+    }
+    free(dev);
+}
+
+/* Send the current selection to every data device: drop the old offer, make a
+ * new wl_data_offer with one offer(mime) per type, then selection(offer). The
+ * owner of a client source gets selection(NULL) instead (no self-offer); the
+ * host source is offered to every client. */
+void awk_selection_broadcast(struct aokwl_server *s) {
+    struct awk_data_source *src = s->selection;
+    for (struct awk_data_device *dev = s->data_devices; dev; dev = dev->next) {
+        struct awk_client *cl = dev->cl;
+        if (cl->dead) continue;
+        if (dev->offer) {
+            struct awk_obj *old = dev->offer;
+            struct awk_data_offer *oof = old->data;
+            if (oof) oof->device = NULL;
+            dev->offer = NULL;
+            destroy_with_data(cl, old); /* delete_id for the old offer */
+        }
+        if (!src || (src != &s->server_clip && src->cl == cl)) {
+            awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(NULL) */
+            awk_ev_u32(cl, 0);
+            awk_ev_end(cl);
+            awk_flush(cl);
+            continue;
+        }
+        struct awk_data_offer *of = calloc(1, sizeof(*of));
+        if (!of) continue;
+        of->cl = cl;
+        of->source = src;
+        of->device = dev;
+        struct awk_obj *oobj = new_server_obj(cl, &awk_wl_data_offer_iface, of);
+        if (!oobj) {
+            free(of);
+            continue;
+        }
+        of->obj = oobj;
+        dev->offer = oobj;
+        awk_ev_begin(cl, dev->obj->id, 0); /* wl_data_device.data_offer(new_id) */
+        awk_ev_u32(cl, oobj->id);
+        awk_ev_end(cl);
+        for (int i = 0; i < src->nmimes; i++) {
+            awk_ev_begin(cl, oobj->id, 0); /* wl_data_offer.offer(mime) */
+            awk_ev_str(cl, src->mimes[i]);
+            awk_ev_end(cl);
+        }
+        awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(offer) */
+        awk_ev_u32(cl, oobj->id);
+        awk_ev_end(cl);
+        awk_flush(cl);
+    }
+}
+
+void awk_selection_owner_gone(struct aokwl_server *s, struct awk_data_source *src) {
+    if (s->selection == src) {
+        /* the source struct is about to be freed: do not broadcast now (this
+         * can run inside client teardown); step() does it after the dead
+         * clients are gone */
+        s->selection = NULL;
+        s->selection_dirty = true;
+    }
+}
+
+static int wl_data_device_manager_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                          struct awk_cursor *c) {
+    switch (opcode) {
+    case 0: { /* create_data_source(new_id id) */
+        uint32_t id = awk_rd_obj(c);
+        struct awk_data_source *src = calloc(1, sizeof(*src));
+        if (!src) return 0;
+        src->cl = cl;
+        struct awk_obj *o = new_obj(cl, id, &awk_wl_data_source_iface, src, obj->version);
+        if (!o) {
+            free(src);
+            return 0;
+        }
+        src->obj = o;
+        return 0;
+    }
+    case 1: { /* get_data_device(new_id id, object seat) */
+        uint32_t id = awk_rd_obj(c);
+        (void)awk_rd_obj(c); /* seat */
+        struct awk_data_device *dev = calloc(1, sizeof(*dev));
+        if (!dev) return 0;
+        dev->cl = cl;
+        struct awk_obj *o = new_obj(cl, id, &awk_wl_data_device_iface, dev, obj->version);
+        if (!o) {
+            free(dev);
+            return 0;
+        }
+        dev->obj = o;
+        struct aokwl_server *s = cl->s;
+        dev->next = s->data_devices;
+        s->data_devices = dev;
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+static int wl_data_source_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                  struct awk_cursor *c) {
+    struct awk_data_source *src = obj->data;
+    switch (opcode) {
+    case 0: { /* offer(string mime_type) */
+        char mime[AWK_MIME_LEN];
+        awk_rd_str(c, mime, sizeof(mime));
+        if (src && mime[0] && src->nmimes < AWK_MAX_MIMES) {
+            snprintf(src->mimes[src->nmimes], AWK_MIME_LEN, "%s", mime);
+            src->nmimes++;
+        }
+        return 0;
+    }
+    case 1: /* destroy */
+        destroy_with_data(cl, obj);
+        return 1;
+    case 2: /* set_actions(uint) */
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static int wl_data_device_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                  struct awk_cursor *c) {
+    struct aokwl_server *s = cl->s;
+    switch (opcode) {
+    case 0: /* start_drag(source?, origin, icon?, serial): drag and drop is not offered */
+        return 0;
+    case 1: { /* set_selection(source?, serial) */
+        uint32_t srcid = awk_rd_obj(c);
+        (void)awk_rd_u32(c); /* serial */
+        struct awk_data_source *src = NULL;
+        if (srcid) {
+            struct awk_obj *so = awk_obj_find(cl, srcid);
+            if (!so || so->iface != &awk_wl_data_source_iface) {
+                awk_display_error(cl, obj->id, 1, "wl_data_device: source is not a wl_data_source");
+                return 0;
+            }
+            src = so->data;
+        }
+        struct awk_data_source *old = s->selection;
+        if (old && old != src && old != &s->server_clip) send_cancelled(old);
+        s->selection = src;
+        s->clip_serial++;
+        if (src != &s->server_clip) {
+            /* the cached text was the host's or a previous client's selection */
+            free(s->clip_data);
+            s->clip_data = NULL;
+            s->clip_len = 0;
+        }
+        awk_selection_broadcast(s);
+        return 0;
+    }
+    case 2: /* release (since 2) */
+        destroy_with_data(cl, obj);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void write_all_fd(int fd, const char *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+    }
+}
+
+static int wl_data_offer_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                 struct awk_cursor *c) {
+    struct aokwl_server *s = cl->s;
+    struct awk_data_offer *of = obj->data;
+    switch (opcode) {
+    case 0: /* accept(serial, mime?) */
+        return 0;
+    case 1: { /* receive(string mime_type, fd fd) */
+        char mime[AWK_MIME_LEN];
+        awk_rd_str(c, mime, sizeof(mime));
+        int fd = awk_rd_fd(c);
+        if (fd < 0) return 0;
+        struct awk_data_source *src = of ? of->source : NULL;
+        if (!src) {
+            close(fd);
+            return 0;
+        }
+        if (src == &s->server_clip) {
+            write_all_fd(fd, s->clip_data ? s->clip_data : "", s->clip_len);
+            close(fd);
+            return 0;
+        }
+        if (src->cl && src->obj && !src->cl->dead) {
+            /* forward the client's fd to the selection owner as
+             * wl_data_source.send(mime, fd) -- the client writes into it */
+            awk_ev_begin(src->cl, src->obj->id, 1);
+            awk_ev_str(src->cl, mime);
+            awk_ev_end_fd(src->cl, fd); /* takes ownership, closes after sending */
+            awk_flush(src->cl);
+        } else {
+            close(fd);
+        }
+        return 0;
+    }
+    case 2: /* destroy */
+        destroy_with_data(cl, obj);
+        return 1;
+    case 3: /* finish */
+    case 4: /* set_actions */
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+/* ---- host clipboard (the server as a data source) ------------------------- */
+int aokwl_server_set_clipboard_text(aokwl_server *s, const char *text) {
+    if (!s) return -1;
+    if (!text) text = "";
+    size_t len = strlen(text);
+    char *copy = malloc(len + 1);
+    if (!copy) return -1;
+    memcpy(copy, text, len + 1);
+    free(s->clip_data);
+    s->clip_data = copy;
+    s->clip_len = len;
+    s->clip_serial++;
+    struct awk_data_source *sc = &s->server_clip;
+    if (s->selection && s->selection != sc) send_cancelled(s->selection);
+    sc->cl = NULL;
+    sc->obj = NULL;
+    sc->nmimes = 0;
+    snprintf(sc->mimes[sc->nmimes++], AWK_MIME_LEN, "text/plain;charset=utf-8");
+    snprintf(sc->mimes[sc->nmimes++], AWK_MIME_LEN, "text/plain");
+    snprintf(sc->mimes[sc->nmimes++], AWK_MIME_LEN, "UTF8_STRING");
+    s->selection = sc;
+    awk_selection_broadcast(s);
+    return 0;
+}
+
+const char *aokwl_server_get_clipboard_text(aokwl_server *s, size_t *length) {
+    if (length) *length = (s && s->clip_data) ? s->clip_len : 0;
+    if (!s || !s->clip_data) return NULL;
+    return s->clip_data;
+}
+
+unsigned aokwl_server_clipboard_serial(const aokwl_server *s) {
+    return s ? s->clip_serial : 0;
+}
+
+int aokwl_server_fetch_clipboard(aokwl_server *s) {
+    if (!s) return -1;
+    if (s->clip_pipe_fd >= 0) return -1;
+    struct awk_data_source *src = s->selection;
+    if (!src) return -1;
+    if (src == &s->server_clip) {
+        s->clip_serial++;
+        return 0;
+    }
+    if (!src->cl || !src->obj) return -1;
+    int p[2];
+    if (pipe(p) != 0) return -1;
+    (void)fcntl(p[0], F_SETFL, O_NONBLOCK);
+    (void)fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    /* prefer UTF-8 text, else UTF8_STRING, else text/plain, else the first */
+    const char *mime = NULL;
+    int best = 99;
+    for (int i = 0; i < src->nmimes; i++) {
+        int score = 5;
+        if (strstr(src->mimes[i], "utf-8") || strstr(src->mimes[i], "UTF-8")) score = 1;
+        else if (!strcmp(src->mimes[i], "UTF8_STRING")) score = 2;
+        else if (!strncmp(src->mimes[i], "text/plain", 10)) score = 3;
+        if (score < best) {
+            best = score;
+            mime = src->mimes[i];
+        }
+    }
+    if (!mime) {
+        close(p[0]);
+        close(p[1]);
+        return -1;
+    }
+    s->clip_pipe_fd = p[0];
+    free(s->clip_fetch_buf);
+    s->clip_fetch_buf = NULL;
+    s->clip_fetch_len = s->clip_fetch_cap = 0;
+    awk_ev_begin(src->cl, src->obj->id, 1); /* wl_data_source.send(mime, fd) */
+    awk_ev_str(src->cl, mime);
+    awk_ev_end_fd(src->cl, p[1]);
+    awk_flush(src->cl);
+    return 0;
+}
+
+void awk_clipboard_on_readable(struct aokwl_server *s) {
+    char tmp[8192];
+    bool done = false;
+    for (;;) {
+        ssize_t n = read(s->clip_pipe_fd, tmp, sizeof(tmp));
+        if (n > 0) {
+            if (s->clip_fetch_len + (size_t)n + 1 > s->clip_fetch_cap) {
+                size_t ncap = s->clip_fetch_cap ? s->clip_fetch_cap * 2 : 4096;
+                while (ncap < s->clip_fetch_len + (size_t)n + 1) ncap *= 2;
+                char *nb = realloc(s->clip_fetch_buf, ncap);
+                if (!nb) {
+                    done = true;
+                    break;
+                }
+                s->clip_fetch_buf = nb;
+                s->clip_fetch_cap = ncap;
+            }
+            memcpy(s->clip_fetch_buf + s->clip_fetch_len, tmp, (size_t)n);
+            s->clip_fetch_len += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return; /* more later */
+        done = true; /* EOF or error */
+        break;
+    }
+    if (!done) return;
+    close(s->clip_pipe_fd);
+    s->clip_pipe_fd = -1;
+    if (s->clip_fetch_buf) s->clip_fetch_buf[s->clip_fetch_len] = 0;
+    free(s->clip_data);
+    s->clip_data = s->clip_fetch_buf;
+    s->clip_len = s->clip_fetch_len;
+    s->clip_fetch_buf = NULL;
+    s->clip_fetch_len = s->clip_fetch_cap = 0;
+    s->clip_serial++;
+}
+
 /* ---- interface tables ----------------------------------------------------- */
 const struct awk_iface awk_wl_display_iface = {"wl_display", 1, wl_display_request, NULL};
 const struct awk_iface awk_wl_registry_iface = {"wl_registry", 1, wl_registry_request, NULL};
@@ -945,3 +1343,7 @@ const struct awk_iface awk_xdg_positioner_iface = {"xdg_positioner", 2, xdg_posi
 const struct awk_iface awk_xdg_surface_iface = {"xdg_surface", 2, xdg_surface_request, xdg_surface_free_data};
 const struct awk_iface awk_xdg_toplevel_iface = {"xdg_toplevel", 2, xdg_toplevel_request, xdg_toplevel_free_data};
 const struct awk_iface awk_xdg_popup_iface = {"xdg_popup", 2, xdg_popup_request, NULL};
+const struct awk_iface awk_wl_data_device_manager_iface = {"wl_data_device_manager", 3, wl_data_device_manager_request, NULL};
+const struct awk_iface awk_wl_data_source_iface = {"wl_data_source", 3, wl_data_source_request, data_source_free_data};
+const struct awk_iface awk_wl_data_device_iface = {"wl_data_device", 3, wl_data_device_request, data_device_free_data};
+const struct awk_iface awk_wl_data_offer_iface = {"wl_data_offer", 3, wl_data_offer_request, data_offer_free_data};

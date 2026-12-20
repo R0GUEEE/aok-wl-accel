@@ -91,6 +91,25 @@ NS_ASSUME_NONNULL_BEGIN
 /* The xkb keymap text the host sends in wl_keyboard.keymap (US layout). */
 + (NSString *)keymapText;
 
+/* ---- clipboard & touch ---------------------------------------------------- */
+/* Make `text` the selection for every client (UTF-8; offered as
+ * text/plain;charset=utf-8, text/plain and UTF8_STRING). A client selection
+ * is cancelled. */
+- (void)setClipboardText:(NSString *)text;
+/* The clipboard text the host knows: what it set, or what a client's
+ * selection returned after -fetchClipboard. nil when nothing is known. */
+- (nullable NSString *)clipboardText;
+/* Ask the client that owns the selection to send its text; the data arrives
+ * asynchronously while stepping and clipboardSerial changes when it does.
+ * Returns NO when nothing client-side is selected or a fetch is in flight. */
+- (BOOL)fetchClipboard;
+@property (nonatomic, readonly) unsigned clipboardSerial;
+/* wl_touch events (ids are caller-chosen; coordinates in output pixels). */
+- (void)touchDownWithId:(int32_t)identifier x:(double)x y:(double)y;
+- (void)touchMoveWithId:(int32_t)identifier x:(double)x y:(double)y;
+- (void)touchUpWithId:(int32_t)identifier;
+- (void)touchCancel;
+
 @end
 
 NS_ASSUME_NONNULL_END

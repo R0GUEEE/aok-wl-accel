@@ -69,6 +69,11 @@ static void on_present(void *ctx, const aokwl_frame *fr) {
             aokwl_server_keyboard_key(g_srv, 30, 1); /* KEY_A */
             aokwl_server_keyboard_key(g_srv, 30, 0);
             aokwl_server_keyboard_key(g_srv, 42, 0);
+            aokwl_server_touch_down(g_srv, 1, 30.0, 40.0);
+            aokwl_server_touch_motion(g_srv, 1, 31.5, 41.5);
+            aokwl_server_touch_up(g_srv, 1);
+            printf("CLIPBOARD-SET %d\n", aokwl_server_set_clipboard_text(g_srv, "from host"));
+            fflush(stdout);
         }
         if (g_resize_w > 0 && g_present_count >= g_resize_after) {
             g_did_resize = 1;

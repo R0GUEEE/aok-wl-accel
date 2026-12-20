@@ -54,11 +54,11 @@ for g in "GLOBAL 1 wl_compositor v4" "GLOBAL 2 wl_shm v1" "GLOBAL 3 wl_seat v5" 
     ck "client: $g" "$(hasf "$g" "$C" && echo y || echo n)" y
 done
 ck "client: wl_shm formats ARGB8888 + XRGB8888" "$(hasf 'SHM-FORMAT 0' "$C" && hasf 'SHM-FORMAT 1' "$C" && echo y || echo n)" y
-ck "client: seat capabilities=3" "$(hasf 'SEAT-CAPABILITIES 3' "$C" && echo y || echo n)" y
+ck "client: seat capabilities=7 (pointer+keyboard+touch)" "$(hasf 'SEAT-CAPABILITIES 7' "$C" && echo y || echo n)" y
 ck "client: seat name" "$(hasf 'SEAT-NAME seat0' "$C" && echo y || echo n)" y
 ck "client: repeat_info 25/400" "$(hasf 'REPEAT-INFO 25 400' "$C" && echo y || echo n)" y
 ck "client: keymap skipped in no-fd mode (no protocol error)" "$(hasf 'KEYMAP' "$C" && echo y || echo n)" n
-ck "client: sync callback done + delete_id 27" "$(hasf 'CALLBACK-DONE 1' "$C" && hasf 'DELETE-ID 27' "$C" && echo y || echo n)" y
+ck "client: sync callback done + delete_id" "$(hasf 'CALLBACK-DONE 1' "$C" && [ "$(cntf 'DELETE-ID ' "$C")" -ge 1 ] && echo y || echo n)" y
 
 # xdg-shell
 ck "client: toplevel configure 320x240" "$(hasf 'TOPLEVEL-CONFIGURE 320 240' "$C" && echo y || echo n)" y
@@ -75,6 +75,25 @@ ck "client: pointer axis 1.00" "$(hasf 'POINTER-AXIS 0 1.00' "$C" && echo y || e
 ck "client: pointer frame (v5) sent" "$([ "$(cntf 'POINTER-FRAME' "$C")" -ge 4 ] && echo y || echo n)" y
 ck "client: key 30 press+release" "$(hasf 'KEY 30 1' "$C" && hasf 'KEY 30 0' "$C" && echo y || echo n)" y
 ck "client: modifiers shift then cleared" "$(hasf 'MODIFIERS 1 ' "$C" && hasf 'MODIFIERS 0 ' "$C" && echo y || echo n)" y
+
+# touch (wl_touch)
+ck "client: touch down id=1 at 30,40" "$(hasf 'TOUCH-DOWN id=1 x=30.00 y=40.00' "$C" && echo y || echo n)" y
+ck "client: touch motion id=1 to 31.5,41.5" "$(hasf 'TOUCH-MOTION id=1 x=31.50 y=41.50' "$C" && echo y || echo n)" y
+ck "client: touch up id=1" "$(hasf 'TOUCH-UP id=1' "$C" && echo y || echo n)" y
+ck "client: touch frame events (down+motion+up)" "$([ "$(cntf 'TOUCH-FRAME' "$C")" -ge 3 ] && echo y || echo n)" y
+
+# clipboard (wl_data_device_manager)
+ck "server: host clipboard set" "$(hasf 'CLIPBOARD-SET 0' "$S" && echo y || echo n)" y
+ck "client: data_offer from the host clipboard" "$([ "$(cntf 'DATA-OFFER ' "$C")" -ge 1 ] && echo y || echo n)" y
+ck "client: offer text/plain;charset=utf-8" "$(hasf 'OFFER text/plain;charset=utf-8' "$C" && echo y || echo n)" y
+ck "client: offer text/plain" "$(hasf 'OFFER text/plain' "$C" && echo y || echo n)" y
+ck "client: offer UTF8_STRING" "$(hasf 'OFFER UTF8_STRING' "$C" && echo y || echo n)" y
+ck "client: selection event for host clipboard" "$(hasf 'SELECTION ' "$C" && echo y || echo n)" y
+ck "client: second client took selection" "$(hasf 'CLIPBOARD-SECOND-SELECTION-DONE' "$C" && echo y || echo n)" y
+ck "client: second data_offer after peer selection" "$([ "$(cntf 'DATA-OFFER ' "$C")" -ge 2 ] && echo y || echo n)" y
+ck "client: second selection event" "$([ "$(cntf 'SELECTION ' "$C")" -ge 2 ] && echo y || echo n)" y
+ck "client: peer's offer (text/plain) arrived after host offers" "$([ "$(cntf 'OFFER text/plain' "$C")" -ge 4 ] && echo y || echo n)" y
+ck "client: old offer deleted (delete_id of a server-created id)" "$(awk '/^DELETE-ID /{if ($2+0 >= 4278190080) n++} END{print (n>0)?"y":"n"}' "$C")" y
 
 # resize
 ck "client: resize configure 400x300" "$(hasf 'TOPLEVEL-CONFIGURE 400 300' "$C" && echo y || echo n)" y

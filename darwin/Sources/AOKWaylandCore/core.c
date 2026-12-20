@@ -533,6 +533,7 @@ aokwl_server *aokwl_server_create(int width, int height) {
         return NULL;
     }
     s->listen_fd = -1;
+    s->clip_pipe_fd = -1;
     snprintf(s->error, sizeof(s->error), "no error");
     return s;
 }
@@ -541,6 +542,9 @@ void aokwl_server_destroy(aokwl_server *s) {
     if (!s) return;
     while (s->clients) client_remove(s, s->clients);
     if (s->listen_fd >= 0) close(s->listen_fd);
+    if (s->clip_pipe_fd >= 0) close(s->clip_pipe_fd);
+    free(s->clip_data);
+    free(s->clip_fetch_buf);
     if (s->socket_path[0]) unlink(s->socket_path);
     free(s->pixels);
     free(s);
@@ -619,7 +623,7 @@ static void accept_clients(struct aokwl_server *s) {
 
 int aokwl_server_step(aokwl_server *s, int timeout_ms) {
     if (!s) return -1;
-    struct pollfd pfds[AOKWL_MAX_CLIENTS + 2];
+    struct pollfd pfds[AOKWL_MAX_CLIENTS + 3];
     struct awk_client *cls[AOKWL_MAX_CLIENTS + 1];
     int n = 0;
     if (s->listen_fd >= 0) {
@@ -636,6 +640,14 @@ int aokwl_server_step(aokwl_server *s, int timeout_ms) {
         pfds[n].revents = 0;
         n++;
         nc++;
+    }
+    int pipe_idx = -1;
+    if (s->clip_pipe_fd >= 0) {
+        pipe_idx = n;
+        pfds[n].fd = s->clip_pipe_fd;
+        pfds[n].events = POLLIN;
+        pfds[n].revents = 0;
+        n++;
     }
     if (n == 0) return 0;
     int pr = poll(pfds, (nfds_t)n, timeout_ms);
@@ -673,6 +685,12 @@ int aokwl_server_step(aokwl_server *s, int timeout_ms) {
         struct awk_client *next = c->next;
         if (c->dead) client_remove(s, c);
         c = next;
+    }
+    if (pipe_idx >= 0 && (pfds[pipe_idx].revents & (POLLIN | POLLHUP | POLLERR)))
+        awk_clipboard_on_readable(s);
+    if (s->selection_dirty) {
+        s->selection_dirty = false;
+        awk_selection_broadcast(s);
     }
     present_if_dirty(s);
     return handled;
@@ -920,6 +938,74 @@ void aokwl_server_keyboard_modifiers(aokwl_server *s, uint32_t depressed, uint32
     for (struct awk_client *c = s->clients; c; c = c->next) {
         if (!c->keyboard || !c->focused) continue;
         send_modifiers(c, s);
+        awk_flush(c);
+    }
+}
+
+
+/* ---- touch injection ------------------------------------------------------ */
+void aokwl_server_touch_down(aokwl_server *s, int32_t id, double x, double y) {
+    if (!s) return;
+    struct awk_surface *surf = active_surface(s);
+    if (!surf) return;
+    uint32_t time = awk_now_ms();
+    for (struct awk_client *c = s->clients; c; c = c->next) {
+        if (!c->touch) continue;
+        awk_ev_begin(c, c->touch->id, 0); /* wl_touch.down */
+        awk_ev_u32(c, awk_next_serial(s));
+        awk_ev_u32(c, time);
+        awk_ev_u32(c, surf->obj->id);
+        awk_ev_i32(c, id);
+        awk_ev_fixed(c, (int32_t)(x * 256.0));
+        awk_ev_fixed(c, (int32_t)(y * 256.0));
+        awk_ev_end(c);
+        awk_ev_begin(c, c->touch->id, 3); /* frame */
+        awk_ev_end(c);
+        awk_flush(c);
+    }
+}
+
+void aokwl_server_touch_motion(aokwl_server *s, int32_t id, double x, double y) {
+    if (!s) return;
+    uint32_t time = awk_now_ms();
+    for (struct awk_client *c = s->clients; c; c = c->next) {
+        if (!c->touch) continue;
+        awk_ev_begin(c, c->touch->id, 2); /* wl_touch.motion */
+        awk_ev_u32(c, time);
+        awk_ev_i32(c, id);
+        awk_ev_fixed(c, (int32_t)(x * 256.0));
+        awk_ev_fixed(c, (int32_t)(y * 256.0));
+        awk_ev_end(c);
+        awk_ev_begin(c, c->touch->id, 3); /* frame */
+        awk_ev_end(c);
+        awk_flush(c);
+    }
+}
+
+void aokwl_server_touch_up(aokwl_server *s, int32_t id) {
+    if (!s) return;
+    uint32_t time = awk_now_ms();
+    for (struct awk_client *c = s->clients; c; c = c->next) {
+        if (!c->touch) continue;
+        awk_ev_begin(c, c->touch->id, 1); /* wl_touch.up */
+        awk_ev_u32(c, awk_next_serial(s));
+        awk_ev_u32(c, time);
+        awk_ev_i32(c, id);
+        awk_ev_end(c);
+        awk_ev_begin(c, c->touch->id, 3); /* frame */
+        awk_ev_end(c);
+        awk_flush(c);
+    }
+}
+
+void aokwl_server_touch_cancel(aokwl_server *s) {
+    if (!s) return;
+    for (struct awk_client *c = s->clients; c; c = c->next) {
+        if (!c->touch) continue;
+        awk_ev_begin(c, c->touch->id, 4); /* wl_touch.cancel */
+        awk_ev_end(c);
+        awk_ev_begin(c, c->touch->id, 3); /* frame */
+        awk_ev_end(c);
         awk_flush(c);
     }
 }

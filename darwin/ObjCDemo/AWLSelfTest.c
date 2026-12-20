@@ -467,7 +467,7 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx), void *c
     n = put_u32(p, ptr);
     send_msg(&c, seat, 0, p, n, -1);
     w = wait_until(&c, &st, 3000, p_seat);
-    add_line(&r, w == 1 && st.seat_caps == 3, "seat capabilities=%u name=%s", st.seat_caps, st.seat_name);
+    add_line(&r, w == 1 && st.seat_caps == 7, "seat capabilities=%u name=%s", st.seat_caps, st.seat_name);
     n = put_u32(p, 101);
     send_msg(&c, 1, 0, p, n, -1);
     w = wait_until(&c, &st, 3000, p_sync2);

@@ -45,19 +45,32 @@ core's test hooks with only the keymap-fd check expected to fail).
   set_buffer_scale, destroy; NULL attach unmaps
 - `wl_shm` / `wl_shm_pool` / `wl_buffer`: ARGB8888 and XRGB8888, fd passed with
   SCM_RIGHTS, pool mapped read-only, `wl_buffer.release` after each commit
-- `wl_seat` / `wl_pointer` / `wl_keyboard` / `wl_output`: pointer enter/leave/
+- `wl_seat` / `wl_pointer` / `wl_keyboard` / `wl_touch` / `wl_output`: seat
+  capabilities pointer|keyboard|touch (7) and name; pointer enter/leave/
   motion/button/axis/frame; keyboard keymap (xkb text v1, US layout, 65 KB,
-  passed as an fd), enter/leave/key/modifiers/repeat_info; seat capabilities
-  and name; output geometry/mode/scale/done
+  passed as an fd), enter/leave/key/modifiers/repeat_info; touch down/up/
+  motion/frame/cancel on the focused surface; output geometry/mode/scale/done
+- `wl_data_device_manager` (v3) clipboard: `create_data_source`,
+  `get_data_device`, `set_selection` (cancels the previous owner, clears a
+  client selection's cached text), selection broadcast as `data_offer` +
+  `wl_data_offer.offer(mime)` per type + `selection`; a client offer is not
+  sent to its own owner (owner gets `selection(NULL)`); `wl_data_offer.receive`
+  forwards the caller's fd to the selection owner as `wl_data_source.send`.
+  The host is a data source too: `aokwl_server_set_clipboard_text()` offers
+  text/plain;charset=utf-8, text/plain and UTF8_STRING and fulfils `receive`
+  directly from memory; `aokwl_server_fetch_clipboard()` asks a client owner
+  for its text into a pipe read while stepping (drained into the cached text,
+  `clipboardSerial` bumps). Drag-and-drop requests (`start_drag`, `accept`,
+  `set_actions`) are accepted and ignored.
 - `xdg_wm_base` / `xdg_surface` / `xdg_toplevel` / `xdg_positioner` /
   `xdg_popup`: toplevel configure at output size (re-sent on resize),
   configure/ack, title/app-id/parent/etc. accepted; popups are created and
   ignored
 
-Not implemented (first cut): `wl_data_device` (clipboard / drag and drop),
-`wl_touch`, `wl_subcompositor`, dmabuf buffers, EGL/Vulkan buffer sharing,
-multiple outputs or windows (one fullscreen output; a committed surface is
-scaled to it), server-side decorations and popup positioning, non-US keymaps.
+Not implemented: drag and drop (only clipboard), `wl_subcompositor`, dmabuf
+buffers, EGL/Vulkan buffer sharing, multiple outputs or windows (one
+fullscreen output; a committed surface is scaled to it), server-side
+decorations and popup positioning, non-US keymaps.
 
 ## C API (`aokwl/aokwl.h`)
 
@@ -95,6 +108,14 @@ key codes through the HID usage table; the on-screen keyboard (`UIKeyInput`)
 types US-layout characters as key presses.
 
 From Swift: `import AOKWaylandDarwin` (product `AOKWayland`).
+
+Clipboard and touch on `AWLHost`: `-setClipboardText:` / `-clipboardText` /
+`-fetchClipboard` / `clipboardSerial` (the host clipboard source, and pulling
+text from a client selection), and `-touchDownWithId:x:y:` /
+`-touchMoveWithId:x:y:` / `-touchUpWithId:` / `-touchCancel` (`wl_touch`).
+The C API has the same calls (`aokwl_server_set_clipboard_text`,
+`aokwl_server_get_clipboard_text`, `aokwl_server_fetch_clipboard`,
+`aokwl_server_clipboard_serial`, `aokwl_server_touch_*`).
 
 Status properties on `AWLHost` (for overlays and diagnostics):
 `clientCount` (connected Wayland clients), `frameSerial` (frames presented so

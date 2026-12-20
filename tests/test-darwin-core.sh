@@ -108,7 +108,7 @@ ck "client: connected" "$(hasf 'connected' "$C" && echo y || echo n)" y
 for g in "global 1 wl_compositor v4" "global 2 wl_shm v1" "global 3 wl_seat v5" "global 4 wl_output v2" "global 5 xdg_wm_base v2"; do
     ck "client: $g" "$(hasf "$g" "$C" && echo y || echo n)" y
 done
-ck "client: seat capabilities pointer+keyboard" "$(hasf 'seat capabilities=3' "$C" && echo y || echo n)" y
+ck "client: seat capabilities pointer+keyboard+touch" "$(hasf 'seat capabilities=7' "$C" && echo y || echo n)" y
 ck "client: seat name seat0" "$(hasf 'seat name=seat0' "$C" && echo y || echo n)" y
 ck "client: keymap format xkb_v1 + xkb_keymap head" "$(hasf 'keymap format=1 size=' "$C" && hasf 'head=xkb_keymap' "$C" && echo y || echo n)" y
 kmsize=$(awk '/^keymap format=1 size=/{sub(/.*size=/, ""); sub(/ .*/, ""); print}' "$C")

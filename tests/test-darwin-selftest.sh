@@ -38,8 +38,8 @@ else
     # every non-keymap check must pass; the keymap fd cannot arrive here
     fails=$(printf '%s\n' "$hreport" | awk '/^FAIL/{n++} END{print n+0}')
     ck "hook mode: at most the keymap-fd check fails" "$([ "$fails" -le 1 ] && echo y || echo n)" y
-    for line in "ok   connect " "ok   registry sync done+delete_id (globals=5)" "ok   globals: compositor=1 shm=2 seat=3 wm_base=5" \
-                "ok   seat capabilities=3" "ok   xdg configure:" "ok   frame committed: wl_buffer.release=1 frame-callback=1" \
+    for line in "ok   connect " "ok   registry sync done+delete_id (globals=6)" "ok   globals: compositor=1 shm=2 seat=3 wm_base=5" \
+                "ok   seat capabilities=7" "ok   xdg configure:" "ok   frame committed: wl_buffer.release=1 frame-callback=1" \
                 "ok   keyboard enter on mapped toplevel=1" "ok   pointer enter (24.00,18.00) motion (25.50,19.50)" \
                 "ok   pointer button 272 press=1 release=1" "ok   pointer axis value=1.00" \
                 "ok   keyboard key 30 press=1 release=1" "ok   keyboard modifiers events=" "ok   pointer frame events=" \

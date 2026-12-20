@@ -89,6 +89,31 @@ void aokwl_server_keyboard_key(aokwl_server *s, uint32_t keycode, int pressed);
 void aokwl_server_keyboard_modifiers(aokwl_server *s, uint32_t depressed,
                                      uint32_t latched, uint32_t locked, uint32_t group);
 
+/* ---- touch (wl_touch) ---------------------------------------------------- */
+/* Events go to every client with a wl_touch object, on the focused surface. */
+void aokwl_server_touch_down(aokwl_server *s, int32_t id, double x, double y);
+void aokwl_server_touch_motion(aokwl_server *s, int32_t id, double x, double y);
+void aokwl_server_touch_up(aokwl_server *s, int32_t id);
+void aokwl_server_touch_cancel(aokwl_server *s);
+
+/* ---- clipboard (wl_data_device_manager, version 3) ----------------------- */
+/* Make UTF-8 `text` the selection for every client. It is offered as
+ * text/plain;charset=utf-8, text/plain and UTF8_STRING; a client selection is
+ * cancelled. Returns 0 on success. */
+int aokwl_server_set_clipboard_text(aokwl_server *s, const char *text);
+/* The clipboard text the host knows: what was last set, or what a client's
+ * selection returned after aokwl_server_fetch_clipboard(). NULL when nothing
+ * is known (see aokwl_server_clipboard_serial()). */
+const char *aokwl_server_get_clipboard_text(aokwl_server *s, size_t *length);
+/* Ask the client that owns the selection to send its text. The data arrives
+ * asynchronously (read while stepping); 0 when requested or when the host's
+ * own clipboard is already selected, -1 when nothing is selected or another
+ * fetch is still in flight. */
+int aokwl_server_fetch_clipboard(aokwl_server *s);
+/* Increments whenever the known clipboard content changes (set by the host,
+ * replaced by a client selection, or fetched). */
+unsigned aokwl_server_clipboard_serial(const aokwl_server *s);
+
 #ifdef __cplusplus
 }
 #endif

@@ -196,4 +196,41 @@ static void AWLHostResizedCallback(void *ctx, int width, int height) {
     return [[NSString alloc] initWithBytes:km length:len encoding:NSUTF8StringEncoding] ?: @"";
 }
 
+/* ---- clipboard & touch ---------------------------------------------------- */
+- (void)setClipboardText:(NSString *)text {
+    if (_server) aokwl_server_set_clipboard_text(_server, text.UTF8String ?: "");
+}
+
+- (nullable NSString *)clipboardText {
+    if (!_server) return nil;
+    size_t len = 0;
+    const char *p = aokwl_server_get_clipboard_text(_server, &len);
+    if (!p) return nil;
+    return [[NSString alloc] initWithBytes:p length:len encoding:NSUTF8StringEncoding];
+}
+
+- (BOOL)fetchClipboard {
+    return _server ? aokwl_server_fetch_clipboard(_server) == 0 : NO;
+}
+
+- (unsigned)clipboardSerial {
+    return _server ? aokwl_server_clipboard_serial(_server) : 0;
+}
+
+- (void)touchDownWithId:(int32_t)identifier x:(double)x y:(double)y {
+    if (_server) aokwl_server_touch_down(_server, identifier, x, y);
+}
+
+- (void)touchMoveWithId:(int32_t)identifier x:(double)x y:(double)y {
+    if (_server) aokwl_server_touch_motion(_server, identifier, x, y);
+}
+
+- (void)touchUpWithId:(int32_t)identifier {
+    if (_server) aokwl_server_touch_up(_server, identifier);
+}
+
+- (void)touchCancel {
+    if (_server) aokwl_server_touch_cancel(_server);
+}
+
 @end

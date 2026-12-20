@@ -224,6 +224,48 @@ class Conn:
                 print(f"XDG-CONFIGURE {serial}")
                 self.events.append(('xdg_surface', 'configure', serial))
             return
+        if iface == 'wl_touch':
+            if op == 0:
+                serial = c.u32(); t = c.u32(); surf = c.u32(); tid = c.i32()
+                x = c.fixed(); y = c.fixed()
+                print(f"TOUCH-DOWN id={tid} x={x:.2f} y={y:.2f}")
+                self.events.append(('wl_touch', 'down', tid))
+            elif op == 1:
+                serial = c.u32(); t = c.u32(); tid = c.i32()
+                print(f"TOUCH-UP id={tid}")
+                self.events.append(('wl_touch', 'up', tid))
+            elif op == 2:
+                t = c.u32(); tid = c.i32(); x = c.fixed(); y = c.fixed()
+                print(f"TOUCH-MOTION id={tid} x={x:.2f} y={y:.2f}")
+                self.events.append(('wl_touch', 'motion', tid))
+            elif op == 3:
+                print("TOUCH-FRAME")
+                self.events.append(('wl_touch', 'frame', None))
+            elif op == 4:
+                print("TOUCH-CANCEL")
+            return
+        if iface == 'wl_data_device':
+            if op == 0:
+                oid = c.u32()
+                self.iface[oid] = 'wl_data_offer'
+                print(f"DATA-OFFER {oid}")
+                self.events.append(('wl_data_device', 'data_offer', oid))
+            elif op == 5:
+                oid = c.u32()
+                print(f"SELECTION {oid}")
+                self.events.append(('wl_data_device', 'selection', oid))
+            return
+        if iface == 'wl_data_offer':
+            if op == 0:
+                m = c.string()
+                print(f"OFFER {m}")
+                self.events.append(('wl_data_offer', 'offer', m))
+            return
+        if iface == 'wl_data_source':
+            if op == 2:
+                print("SOURCE-CANCELLED")
+                self.events.append(('wl_data_source', 'cancelled', None))
+            return
         print(f"UNKNOWN-EVENT {iface} op={op}")
 
 
@@ -253,9 +295,9 @@ def main():
     # order of tuple above: events store (iface, 'global', (gname, ver)); rebuild cleanly
     globals_seen = {}
     for (iface, ev, data) in c.events:
-        if iface in ('wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base') and ev == 'global':
+        if iface in ('wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'wl_data_device_manager') and ev == 'global':
             globals_seen[iface] = data
-    for want in ('wl_compositor', 'wl_shm', 'wl_seat', 'xdg_wm_base'):
+    for want in ('wl_compositor', 'wl_shm', 'wl_seat', 'xdg_wm_base', 'wl_data_device_manager'):
         if want not in globals_seen:
             print(f"MISSING-GLOBAL {want}")
             return 1
@@ -268,12 +310,18 @@ def main():
     c.send(reg, 0, u32(globals_seen['wl_seat'][0]) + wstr('wl_seat') + u32(5) + u32(seat))
     wm = c.name('xdg_wm_base')
     c.send(reg, 0, u32(globals_seen['xdg_wm_base'][0]) + wstr('xdg_wm_base') + u32(1) + u32(wm))
+    ddm = c.name('wl_data_device_manager')
+    c.send(reg, 0, u32(globals_seen['wl_data_device_manager'][0]) + wstr('wl_data_device_manager') + u32(3) + u32(ddm))
     c.pump(0.4)
 
     kb = c.name('wl_keyboard')
     c.send(seat, 1, u32(kb))          # wl_seat.get_keyboard
     ptr = c.name('wl_pointer')
     c.send(seat, 0, u32(ptr))         # wl_seat.get_pointer
+    touch = c.name('wl_touch')
+    c.send(seat, 2, u32(touch))       # wl_seat.get_touch
+    ddev = c.name('wl_data_device')
+    c.send(ddm, 1, u32(ddev) + u32(seat))  # get_data_device
     cb = c.name('wl_callback')
     c.send(1, 0, u32(cb))             # wl_display.sync
     c.pump(0.4)
@@ -305,7 +353,12 @@ def main():
     fcb = c.name('wl_callback')
     c.send(surf, 3, u32(fcb))                       # frame callback
     c.send(surf, 6)                                 # commit
-    c.pump(1.2)                                     # frame + injected input + resize
+    c.pump(1.2)                                     # frame + injected input + touch + host clipboard + resize
+
+    # a second client takes the selection: this client must be offered it
+    run_peer()
+    c.pump(0.8)
+    print("CLIPBOARD-SECOND-SELECTION-DONE")
 
     # destroy the buffer and the surface, then leave
     c.send(buf, 0)
@@ -313,6 +366,38 @@ def main():
     c.pump(0.2)
     c.s.close()
     return 0
+
+
+def run_peer():
+    """Second connection: bind seat + data_device_manager, offer mimes on a
+    wl_data_source and set it as the selection."""
+    p = Conn(SOCK)
+    p.iface[1] = 'wl_display'
+    reg = 2
+    p.iface[reg] = 'wl_registry'
+    p.send(1, 1, u32(reg))
+    p.pump(0.5)
+    g2 = {}
+    for (iface, ev, data) in p.events:
+        if ev == 'global':
+            g2[iface] = data
+    if 'wl_seat' not in g2 or 'wl_data_device_manager' not in g2:
+        print("PEER-MISSING-GLOBALS")
+        return
+    pseat = p.name('wl_seat')
+    p.send(reg, 0, u32(g2['wl_seat'][0]) + wstr('wl_seat') + u32(5) + u32(pseat))
+    pddm = p.name('wl_data_device_manager')
+    p.send(reg, 0, u32(g2['wl_data_device_manager'][0]) + wstr('wl_data_device_manager') + u32(3) + u32(pddm))
+    p.pump(0.3)
+    pdev = p.name('wl_data_device')
+    p.send(pddm, 1, u32(pdev) + u32(pseat))
+    psrc = p.name('wl_data_source')
+    p.send(pddm, 0, u32(psrc))                 # create_data_source
+    p.send(psrc, 0, wstr('text/plain;charset=utf-8'))  # offer
+    p.send(psrc, 0, wstr('text/plain'))
+    p.send(pdev, 1, u32(psrc) + u32(0))        # set_selection(source, serial)
+    p.pump(0.3)
+    p.s.close()
 
 
 if __name__ == '__main__':
