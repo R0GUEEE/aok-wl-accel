@@ -128,6 +128,14 @@ struct awk_frame_cb {
     struct awk_obj *obj;
 };
 
+struct awk_subsurface {
+    struct awk_obj *obj;
+    struct awk_surface *surface;       /* the subordinate surface */
+    struct awk_surface *parent;        /* its parent (NULL once detached) */
+    int32_t x, y;
+    struct awk_subsurface *next_sibling; /* in parent->children */
+};
+
 struct awk_surface {
     struct awk_obj *obj;
     struct awk_client *cl;
@@ -140,6 +148,8 @@ struct awk_surface {
     bool mapped;
     struct awk_obj *xdg_surface;
     struct awk_obj *toplevel;
+    struct awk_subsurface *sub;       /* this surface's subsurface role, or NULL */
+    struct awk_subsurface *children;  /* subsurfaces whose parent is this surface */
 };
 
 struct awk_xdg_surface {
@@ -276,6 +286,8 @@ extern const struct awk_iface awk_wl_data_device_manager_iface;
 extern const struct awk_iface awk_wl_data_source_iface;
 extern const struct awk_iface awk_wl_data_device_iface;
 extern const struct awk_iface awk_wl_data_offer_iface;
+extern const struct awk_iface awk_wl_subcompositor_iface;
+extern const struct awk_iface awk_wl_subsurface_iface;
 extern const struct awk_iface awk_xdg_wm_base_iface;
 extern const struct awk_iface awk_xdg_positioner_iface;
 extern const struct awk_iface awk_xdg_surface_iface;

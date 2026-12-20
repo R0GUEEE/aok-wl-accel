@@ -31,21 +31,26 @@ else
     echo "note: fd-passing mode not available here (rc=$nrc); using the core's test hooks"
     cc -std=c11 -O1 -DAOKWL_TEST_HOOKS $INC $SRC -lpthread -o "$T/harness_h" 2>"$T/cc2.err" || { cat "$T/cc2.err"; fail=$((fail+1)); }
     AOKWL_TEST_NO_FD=1 AOKWL_TEST_SHM_FILE="$T/shm.bin" AOKWL_SELFTEST_SHM_FILE="$T/shm.bin" \
-        timeout 40 "$T/harness_h" "$T/selftest.sock" > "$T/hook.log" 2>&1
+        AOKWL_SELFTEST_NO_FD=1 timeout 40 "$T/harness_h" "$T/selftest.sock" > "$T/hook.log" 2>&1
     hrc=$?
     hreport=$(cat "$T/hook.log")
-    echo "$hreport" | tail -22
+    echo "$hreport" | tail -26
     # every non-keymap check must pass; the keymap fd cannot arrive here
     fails=$(printf '%s\n' "$hreport" | awk '/^FAIL/{n++} END{print n+0}')
     ck "hook mode: at most the keymap-fd check fails" "$([ "$fails" -le 1 ] && echo y || echo n)" y
-    for line in "ok   connect " "ok   registry sync done+delete_id (globals=6)" "ok   globals: compositor=1 shm=2 seat=3 wm_base=5" \
+    for line in "ok   connect " "ok   registry sync done+delete_id (globals=7)" \
+                "ok   globals: compositor=1 shm=2 seat=3 wm_base=5 data_device_manager=6" \
                 "ok   seat capabilities=7" "ok   xdg configure:" "ok   frame committed: wl_buffer.release=1 frame-callback=1" \
                 "ok   keyboard enter on mapped toplevel=1" "ok   pointer enter (24.00,18.00) motion (25.50,19.50)" \
                 "ok   pointer button 272 press=1 release=1" "ok   pointer axis value=1.00" \
                 "ok   keyboard key 30 press=1 release=1" "ok   keyboard modifiers events=" "ok   pointer frame events=" \
+                "ok   touch down/motion/up id=1" "ok   host clipboard offered:" \
+                "skip clipboard receive/fetch round-trip" \
                 "ok   no wl_display.error" "ok   no unknown events"; do
         has "$hreport" "$line" && echo "ok   report: $line" || { echo "FAIL report missing: $line"; fail=$((fail+1)); }
     done
+    # the touch report carries the last injected coordinates (motion to 33.5,43.5)
+    has "$hreport" "(33.50,43.50)" && echo "ok   report: touch coordinates 33.5,43.5" || { echo "FAIL touch coordinates"; fail=$((fail+1)); }
     ck "hook mode: harness exit code (1 expected while keymap check fails)" "$([ "$hrc" = 0 ] || [ "$hrc" = 1 ] && echo ok || echo bad)" ok
 fi
 

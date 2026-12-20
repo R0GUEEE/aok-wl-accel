@@ -28,6 +28,7 @@
 enum {
     K_NONE = 0, K_DISPLAY, K_REGISTRY, K_CALLBACK, K_COMPOSITOR, K_SHM, K_SEAT,
     K_POINTER, K_KEYBOARD, K_SURFACE, K_XDG_WM, K_XDG_SURF, K_XDG_TL, K_SHM_POOL, K_BUFFER,
+    K_TOUCH, K_DATA_DEVICE, K_DATA_SOURCE, K_DATA_OFFER,
 };
 
 struct objslot { uint32_t id; int kind; };
@@ -62,7 +63,15 @@ struct selftest {
     int display_errors;
     char display_error_msg[96];
     int unknown_events;
-    int pending_fd; /* keymap fd popped from the SCM_RIGHTS queue */
+    int pending_fd; /* fd popped from the SCM_RIGHTS queue for this event */
+    /* touch */
+    int touch_down, touch_motion, touch_up, touch_frames;
+    double touch_x, touch_y;
+    /* clipboard */
+    uint32_t g_ddm, g_ddm_ver;
+    int data_offer_events, mime_offers, have_utf8_offer, have_text_offer;
+    uint32_t offer_id, selection_id;
+    int selections_count, cancelled_seen, source_send_seen;
 };
 
 struct conn {
@@ -189,6 +198,7 @@ static void handle_event(struct selftest *st, uint32_t obj, uint32_t op, const u
             else if (!strcmp(iface, "wl_seat")) { st->g_seat = name; st->g_seat_ver = ver; }
             else if (!strcmp(iface, "xdg_wm_base")) { st->g_wm = name; st->g_wm_ver = ver; }
             else if (!strcmp(iface, "wl_output")) { st->g_out = name; st->g_out_ver = ver; }
+            else if (!strcmp(iface, "wl_data_device_manager")) { st->g_ddm = name; st->g_ddm_ver = ver; }
         }
         break;
     case K_CALLBACK:
@@ -285,6 +295,65 @@ static void handle_event(struct selftest *st, uint32_t obj, uint32_t op, const u
     case K_BUFFER:
         if (op == 0) st->release_seen = 1;
         break;
+    case K_TOUCH:
+        if (op == 0) { /* down(serial, time, surface, id, x, y) */
+            (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_i32(&r);
+            st->touch_x = rd_fixed(&r);
+            st->touch_y = rd_fixed(&r);
+            st->touch_down = 1;
+        } else if (op == 1) { /* up(serial, time, id) */
+            (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_i32(&r);
+            st->touch_up = 1;
+        } else if (op == 2) { /* motion(time, id, x, y) */
+            (void)rd_u32(&r); (void)rd_i32(&r);
+            st->touch_x = rd_fixed(&r);
+            st->touch_y = rd_fixed(&r);
+            st->touch_motion = 1;
+        } else if (op == 3) {
+            st->touch_frames++;
+        }
+        break;
+    case K_DATA_DEVICE:
+        if (op == 0) { /* data_offer(new_id) */
+            uint32_t id = rd_u32(&r);
+            st->offer_id = id;
+            st->data_offer_events++;
+            add_obj(st, id, K_DATA_OFFER);
+        } else if (op == 5) { /* selection(offer|NULL) */
+            st->selection_id = rd_u32(&r);
+            st->selections_count++;
+        }
+        break;
+    case K_DATA_OFFER:
+        if (op == 0) { /* offer(mime) */
+            char m[64];
+            rd_str(&r, m, sizeof(m));
+            st->mime_offers++;
+            if (!strcmp(m, "text/plain;charset=utf-8")) st->have_utf8_offer = 1;
+            if (!strcmp(m, "text/plain")) st->have_text_offer = 1;
+        }
+        break;
+    case K_DATA_SOURCE:
+        if (op == 1) { /* send(mime, fd) */
+            char m[64];
+            rd_str(&r, m, sizeof(m));
+            int fd = st->pending_fd;
+            st->pending_fd = -1;
+            if (fd >= 0) {
+                const char *txt = "aokwl-selftest-clip";
+                size_t len = strlen(txt), off = 0;
+                while (off < len) {
+                    ssize_t wr = write(fd, txt + off, len - off);
+                    if (wr <= 0) break;
+                    off += (size_t)wr;
+                }
+                close(fd);
+                st->source_send_seen = 1;
+            }
+        } else if (op == 2) { /* cancelled */
+            st->cancelled_seen = 1;
+        }
+        break;
     default:
         st->unknown_events++;
         break;
@@ -301,9 +370,10 @@ static void parse_messages(struct selftest *st, struct conn *c) {
         uint32_t size = hdr >> 16;
         uint32_t op = hdr & 0xffff;
         if (size < 8 || c->len - pos < size) break;
-        /* hand the next received fd to the keymap event handler */
-        if (kind_of(st, obj) == K_KEYBOARD && op == 0 && c->fd_next < c->nfds) {
-            st->pending_fd = c->fds[c->fd_next++];
+        /* events that carry an fd: wl_keyboard.keymap, wl_data_source.send */
+        int kind = kind_of(st, obj);
+        if ((kind == K_KEYBOARD && op == 0) || (kind == K_DATA_SOURCE && op == 1)) {
+            st->pending_fd = (c->fd_next < c->nfds) ? c->fds[c->fd_next++] : -1;
         }
         handle_event(st, obj, op, c->buf + pos + 8, size - 8);
         pos += size;
@@ -368,6 +438,14 @@ static int p_input(const struct selftest *s) {
     return s->ptr_enter && s->ptr_motion && s->ptr_button_down && s->ptr_button_up && s->ptr_axis &&
            s->nkeys >= 2 && s->nmods >= 1;
 }
+static int p_touch(const struct selftest *s) { return s->touch_down && s->touch_motion && s->touch_up; }
+static int p_hostclip(const struct selftest *s) {
+    return s->data_offer_events >= 1 && s->have_utf8_offer && s->have_text_offer && s->selection_id != 0;
+}
+static int p_source_send(const struct selftest *s) { return s->source_send_seen; }
+static int p_echo(const struct selftest *s) {
+    return s->cancelled_seen && s->data_offer_events >= 2 && s->selections_count >= 2 && s->offer_id != 0;
+}
 static int p_errors(const struct selftest *s) { return s->display_errors > 0; }
 static int p_never(const struct selftest *s) { (void)s; return 0; }
 
@@ -392,8 +470,64 @@ static void add_line(struct rpt *r, int ok, const char *fmt, ...) {
     }
 }
 
+static void add_skip(struct rpt *r, const char *fmt, ...) {
+    if (r->off + 6 < r->cap) {
+        int n = snprintf(r->buf + r->off, r->cap - r->off, "skip ");
+        if (n > 0) r->off += (size_t)n;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    if (r->off + 4 < r->cap) {
+        int n = vsnprintf(r->buf + r->off, r->cap - r->off, fmt, ap);
+        if (n > 0) r->off += (size_t)n;
+    }
+    va_end(ap);
+    if (r->off + 2 < r->cap) {
+        r->buf[r->off++] = '\n';
+        r->buf[r->off] = 0;
+    }
+}
+
+/* Read up to cap-1 bytes from fd until EOF or timeout_ms; NUL-terminates. */
+static ssize_t read_timeout(int fd, char *buf, size_t cap, int timeout_ms) {
+    size_t len = 0;
+    uint64_t deadline = now_ms() + (uint64_t)timeout_ms;
+    for (;;) {
+        uint64_t now = now_ms();
+        if (now >= deadline) break;
+        struct pollfd pf = { fd, POLLIN, 0 };
+        int pr = poll(&pf, 1, (int)(deadline - now));
+        if (pr <= 0) break;
+        ssize_t n = read(fd, buf + len, cap - 1 - len);
+        if (n <= 0) break;
+        len += (size_t)n;
+        if (len >= cap - 1) break;
+    }
+    buf[len] = 0;
+    return (ssize_t)len;
+}
+
+/* Receive a clipboard offer's text: wl_data_offer.receive(mime, pipe write end),
+ * then read the pipe. Returns bytes read or -1. */
+static ssize_t receive_text(struct conn *c, uint32_t offer_id, char *buf, size_t cap) {
+    int rp[2];
+    if (pipe(rp) != 0) return -1;
+    uint8_t p[128];
+    size_t n = put_str(p, "text/plain;charset=utf-8");
+    if (send_msg(c, offer_id, 1, p, n, rp[1]) != 0) {
+        close(rp[0]);
+        close(rp[1]);
+        return -1;
+    }
+    close(rp[1]);
+    ssize_t got = read_timeout(rp[0], buf, cap, 3000);
+    close(rp[0]);
+    return got;
+}
+
 /* ---- the test -------------------------------------------------------------- */
-int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx), void *ctx, char *report, size_t report_len) {
+int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx),
+                     void (*fetch_clipboard)(void *ctx), void *ctx, char *report, size_t report_len) {
     struct rpt r = { report, report_len, 0, 0 };
     if (report && report_len) report[0] = 0;
 
@@ -432,9 +566,10 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx), void *c
     send_msg(&c, 1, 0, p, n, -1);
     int w = wait_until(&c, &st, 4000, p_sync1);
     add_line(&r, w == 1, "registry sync done+delete_id (globals=%d)", st.globals);
-    add_line(&r, st.g_comp && st.g_shm && st.g_seat && st.g_wm, "globals: compositor=%u shm=%u seat=%u wm_base=%u",
-             st.g_comp, st.g_shm, st.g_seat, st.g_wm);
-    if (!(st.g_comp && st.g_shm && st.g_seat && st.g_wm)) {
+    add_line(&r, st.g_comp && st.g_shm && st.g_seat && st.g_wm && st.g_ddm,
+             "globals: compositor=%u shm=%u seat=%u wm_base=%u data_device_manager=%u",
+             st.g_comp, st.g_shm, st.g_seat, st.g_wm, st.g_ddm);
+    if (!(st.g_comp && st.g_shm && st.g_seat && st.g_wm && st.g_ddm)) {
         close(c.fd);
         return r.fails;
     }
@@ -466,6 +601,18 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx), void *c
     send_msg(&c, seat, 1, p, n, -1);
     n = put_u32(p, ptr);
     send_msg(&c, seat, 0, p, n, -1);
+    uint32_t touch = 16, ddm = 17, ddev = 18;
+    add_obj(&st, touch, K_TOUCH);
+    n = put_u32(p, touch);
+    send_msg(&c, seat, 2, p, n, -1); /* wl_seat.get_touch */
+    n = 0;
+    n += put_u32(p + n, st.g_ddm); n += put_str(p + n, "wl_data_device_manager");
+    n += put_u32(p + n, st.g_ddm_ver < 3 ? st.g_ddm_ver : 3); n += put_u32(p + n, ddm);
+    send_msg(&c, 2, 0, p, n, -1); /* wl_registry.bind data_device_manager */
+    add_obj(&st, ddev, K_DATA_DEVICE);
+    n = 0;
+    n += put_u32(p + n, ddev); n += put_u32(p + n, seat);
+    send_msg(&c, ddm, 1, p, n, -1); /* get_data_device(ddev, seat) */
     w = wait_until(&c, &st, 3000, p_seat);
     add_line(&r, w == 1 && st.seat_caps == 7, "seat capabilities=%u name=%s", st.seat_caps, st.seat_name);
     n = put_u32(p, 101);
@@ -569,6 +716,54 @@ int awl_selftest_run(const char *socket_path, void (*inject)(void *ctx), void *c
     add_line(&r, key_press && key_release, "keyboard key 30 press=%d release=%d", key_press, key_release);
     add_line(&r, st.nmods >= 1, "keyboard modifiers events=%d", st.nmods);
     add_line(&r, st.ptr_frames >= 1, "pointer frame events=%d", st.ptr_frames);
+
+    /* wl_touch from the same injected sequence */
+    w = wait_until(&c, &st, 3000, p_touch);
+    add_line(&r, st.touch_down && st.touch_motion && st.touch_up,
+             "touch down/motion/up id=1 (%.2f,%.2f) frames=%d", st.touch_x, st.touch_y, st.touch_frames);
+
+    /* clipboard: the host set a known text before the test; the data device
+     * got its offer when it was created */
+    w = wait_until(&c, &st, 2000, p_hostclip);
+    add_line(&r, st.data_offer_events >= 1 && st.have_utf8_offer && st.have_text_offer &&
+                   st.selection_id != 0,
+             "host clipboard offered: data_offers=%d mime-offers=%d selection=%u",
+             st.data_offer_events, st.mime_offers, st.selection_id);
+
+    if (getenv("AOKWL_SELFTEST_NO_FD") && *getenv("AOKWL_SELFTEST_NO_FD")) {
+        add_skip(&r, "clipboard receive/fetch round-trip (AOKWL_SELFTEST_NO_FD: this kernel drops SCM_RIGHTS)");
+    } else {
+        /* 1. receive the host's text from its clipboard source */
+        char text[128];
+        ssize_t got = receive_text(&c, st.offer_id, text, sizeof(text));
+        add_line(&r, got > 0 && strcmp(text, "aokwl-self-test") == 0,
+                 "receive host clipboard text: \"%s\" (%zd bytes)", got > 0 ? text : "", got);
+
+        /* 2. the client becomes the selection owner, the host fetches it */
+        uint32_t dsrc = 19;
+        add_obj(&st, dsrc, K_DATA_SOURCE);
+        n = put_u32(p, dsrc);
+        send_msg(&c, ddm, 0, p, n, -1);                    /* create_data_source */
+        n = put_str(p, "text/plain;charset=utf-8");
+        send_msg(&c, dsrc, 0, p, n, -1);                   /* offer */
+        n = 0;
+        n += put_u32(p + n, dsrc); n += put_u32(p + n, 0);
+        send_msg(&c, ddev, 1, p, n, -1);                   /* set_selection */
+        if (fetch_clipboard) fetch_clipboard(ctx);
+        w = wait_until(&c, &st, 4000, p_source_send);
+        add_line(&r, st.source_send_seen, "client selection: host fetch arrived as wl_data_source.send, text written");
+
+        /* 3. the host echoes the text as its clipboard: cancel + new offer + selection */
+        w = wait_until(&c, &st, 5000, p_echo);
+        add_line(&r, st.cancelled_seen && st.data_offer_events >= 2 && st.selections_count >= 2,
+                 "echo: cancelled=%d data_offers=%d selections=%d", st.cancelled_seen,
+                 st.data_offer_events, st.selections_count);
+        char text2[128];
+        ssize_t got2 = receive_text(&c, st.offer_id, text2, sizeof(text2));
+        add_line(&r, got2 > 0 && strcmp(text2, "aokwl-selftest-clip") == 0,
+                 "receive echoed clipboard text: \"%s\" (%zd bytes)", got2 > 0 ? text2 : "", got2);
+    }
+
     add_line(&r, st.display_errors == 0, "no wl_display.error during the run (errors=%d%s%s)", st.display_errors,
              st.display_errors ? ": " : "", st.display_errors ? st.display_error_msg : "");
     add_line(&r, st.unknown_events == 0, "no unknown events=%d", st.unknown_events);

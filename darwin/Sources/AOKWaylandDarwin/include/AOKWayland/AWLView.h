@@ -41,6 +41,11 @@ NS_ASSUME_NONNULL_BEGIN
 /* Default YES: a tap makes the view first responder, raising the on-screen
  * keyboard (when a hardware keyboard is not attached). */
 @property (nonatomic, assign) BOOL showsSoftwareKeyboardOnTap;
+/* Default NO: one finger is the pointer (left button), a two-finger pan is
+ * the scroll axis and a two-finger tap the right button. YES: every finger is
+ * a wl_touch point instead (touchDown/Move/Up with ids that stay with a finger
+ * until it lifts) and the pointer gestures are disabled. */
+@property (nonatomic, assign) BOOL sendsTouches;
 
 - (void)requestRedraw;
 

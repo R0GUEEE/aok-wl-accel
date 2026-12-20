@@ -22,6 +22,7 @@ static NSString *const kKeyHeight = @"awl.height";
 @property (nonatomic, copy) NSString *socketPath;
 @property (nonatomic) NSInteger outW;
 @property (nonatomic) NSInteger outH;
+@property (nonatomic) BOOL touchMode;
 @end
 
 /* Called on the self-test thread just after the test frame was committed:
@@ -38,6 +39,27 @@ static void AWLSelfTestInject(void *ctx) {
         [h pointerAxis:0 delta:1.0];
         [h keyCode:30 down:YES];
         [h keyCode:30 down:NO];
+        [h touchDownWithId:1 x:32.0 y:42.0];
+        [h touchMoveWithId:1 x:33.5 y:43.5];
+        [h touchUpWithId:1];
+    });
+}
+
+/* Called on the self-test thread once the client made its own selection the
+ * host should fetch. After the text arrives, echo it back as the host's
+ * clipboard so the client can receive it from the other direction. */
+static void AWLSelfTestFetch(void *ctx) {
+    AWLHost *host = (__bridge AWLHost *)ctx;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWLHost *h = host;
+        [h fetchClipboard];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            NSString *t = h.clipboardText;
+            if ([t isEqualToString:@"aokwl-selftest-clip"]) {
+                [h setClipboardText:t];
+            }
+        });
     });
 }
 
@@ -61,6 +83,7 @@ static void AWLSelfTestInject(void *ctx) {
     self.socketPath = s;
     self.outW = w;
     self.outH = h;
+    self.touchMode = [ud boolForKey:@"awl.touchMode"];
 }
 
 - (UILabel *)makeOverlayLabel {
@@ -82,6 +105,7 @@ static void AWLSelfTestInject(void *ctx) {
 
     self.displayView = [[AWLView alloc] initWithFrame:self.view.bounds host:nil];
     self.displayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.displayView.sendsTouches = self.touchMode;
     [self.view addSubview:self.displayView];
 
     self.statusLabel = [self makeOverlayLabel];
@@ -237,6 +261,24 @@ static void AWLSelfTestInject(void *ctx) {
         [ud setInteger:height forKey:kKeyHeight];
         [strongSelf restartHost];
     };
+    vc.onSetClipboard = ^(NSString *text) {
+        [weakSelf.host setClipboardText:text];
+    };
+    vc.onFetchClipboard = ^{
+        [weakSelf.host fetchClipboard];
+    };
+    vc.clipboardTextProvider = ^NSString * _Nullable {
+        return weakSelf.host.clipboardText;
+    };
+    vc.onTouchModeChanged = ^(BOOL enabled) {
+        DemoViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.touchMode = enabled;
+        strongSelf.displayView.sendsTouches = enabled;
+        [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"awl.touchMode"];
+    };
+    [vc setClipboardText:self.host.clipboardText ?: @""];
+    [vc setTouchMode:self.touchMode];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:nav animated:YES completion:nil];
@@ -259,10 +301,13 @@ static void AWLSelfTestInject(void *ctx) {
     self.reportView.text = @"self-test running: loopback Wayland client against this host…";
     NSString *sockPath = self.socketPath;
     __weak DemoViewController *weakSelf = self;
+    /* the self-test checks the host clipboard source: set a known text first */
+    NSString *oldClip = host.clipboardText;
+    [host setClipboardText:@"aokwl-self-test"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char report[4096];
-        int fails = awl_selftest_run(sockPath.UTF8String, AWLSelfTestInject, (__bridge void *)host,
-                                     report, sizeof(report));
+        int fails = awl_selftest_run(sockPath.UTF8String, AWLSelfTestInject, AWLSelfTestFetch,
+                                     (__bridge void *)host, report, sizeof(report));
         NSString *text = [NSString stringWithUTF8String:report] ?: @"(no report)";
         dispatch_async(dispatch_get_main_queue(), ^{
             DemoViewController *strongSelf = weakSelf;
@@ -273,6 +318,7 @@ static void AWLSelfTestInject(void *ctx) {
             strongSelf.reportView.text = [NSString stringWithFormat:@"self-test %@ (%d failed)\n\n%@",
                                           fails == 0 ? @"PASSED" : @"FAILED", fails, text];
             NSLog(@"AOKWayland self-test: %@ (%d failed)\n%@", fails == 0 ? @"PASSED" : @"FAILED", fails, text);
+            if (oldClip) [strongSelf.host setClipboardText:oldClip];
         });
     });
 }

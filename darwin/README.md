@@ -67,10 +67,18 @@ core's test hooks with only the keymap-fd check expected to fail).
   configure/ack, title/app-id/parent/etc. accepted; popups are created and
   ignored
 
-Not implemented: drag and drop (only clipboard), `wl_subcompositor`, dmabuf
-buffers, EGL/Vulkan buffer sharing, multiple outputs or windows (one
-fullscreen output; a committed surface is scaled to it), server-side
-decorations and popup positioning, non-US keymaps.
+- `wl_subcompositor` / `wl_subsurface`: `get_subsurface` (role checks: the
+  surface must not already be a toplevel or subsurface, and not its own
+  parent), `set_position`, `place_above`/`place_below` ordering, `destroy`.
+  A commit on a subsurface re-composites its whole tree: the root buffer is
+  scaled to the output, each subsurface is copied 1:1 at its offset (clipped),
+  children above their parent in list order. `set_sync`/`set_desync` are
+  accepted (composition is always immediate).
+
+Not implemented: drag and drop (only clipboard), dmabuf buffers,
+EGL/Vulkan buffer sharing, multiple outputs or windows (one fullscreen
+output; a committed surface is scaled to it), server-side decorations and
+popup positioning, non-US keymaps.
 
 ## C API (`aokwl/aokwl.h`)
 
@@ -109,6 +117,13 @@ types US-layout characters as key presses.
 
 From Swift: `import AOKWaylandDarwin` (product `AOKWayland`).
 
+`AWLView` input modes: `sendsTouches = NO` (default) — one finger is the
+pointer (left button), a two-finger pan is `wl_pointer.axis`, a two-finger tap
+the right button. `sendsTouches = YES` — every finger becomes a `wl_touch`
+point (`touchDown/Move/Up` with an id that stays with that finger until it
+lifts; `touchCancel` on system cancellation) and the pointer gestures are
+disabled.
+
 Clipboard and touch on `AWLHost`: `-setClipboardText:` / `-clipboardText` /
 `-fetchClipboard` / `clipboardSerial` (the host clipboard source, and pulling
 text from a client selection), and `-touchDownWithId:x:y:` /
@@ -142,6 +157,12 @@ Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
   it was. The panel also shows the `export WAYLAND_DISPLAY=…` hint for the
   rootfs side and notes that the socket path may be a host path inside the
   rootfs tree.
+- **Clipboard** (Settings → CLIPBOARD): a text field with **Copy to clients**
+  (`[host setClipboardText:]` — the text becomes the Wayland selection offered
+  to every client) and **Paste from client** (`[host fetchClipboard]`, the
+  host asks the selection owner for its text and shows what arrived). The
+  settings panel also has **TOUCH INPUT → Send touches as wl_touch**, stored
+  in `NSUserDefaults` (`awl.touchMode`) and applied to `AWLView.sendsTouches`.
 - **Self-test** (bottom-left) runs `AWLSelfTest.c`, a loopback Wayland wire
   client on a background thread against this host's own socket: it binds the
   globals, creates a toplevel, waits for the configure, acks it, allocates a
@@ -155,7 +176,15 @@ Objective-C-only host app (`main.m`, `AppDelegate`, `DemoViewController`,
   `no wl_display.error`, `no unknown events`) and a `PASSED`/`FAILED (N
   failed)` heading; the same report goes to NSLog. Injecting input is
   dispatched to the main thread (where the host is stepped); the test thread
-  only reads and writes its own socket.
+  only reads and writes its own socket. Beyond pointer/keyboard it checks:
+  `wl_touch` down/motion/up/frame from an injected touch sequence; the host
+  clipboard source (the app sets "aokwl-self-test" before the run: the data
+  device must get its `data_offer` + mime offers + `selection`, and a
+  `wl_data_offer.receive` must return that text); and the other direction —
+  the test client makes its own selection, the app fetches it
+  (`fetchClipboard`), and the echoed text comes back through a second
+  `receive`. With `AOKWL_SELFTEST_NO_FD` set the two fd-carrying round-trips
+  are reported as `skip` lines (for sandboxes whose kernels drop SCM_RIGHTS).
 
 ## Building
 

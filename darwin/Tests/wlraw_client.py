@@ -295,9 +295,9 @@ def main():
     # order of tuple above: events store (iface, 'global', (gname, ver)); rebuild cleanly
     globals_seen = {}
     for (iface, ev, data) in c.events:
-        if iface in ('wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'wl_data_device_manager') and ev == 'global':
+        if iface in ('wl_compositor', 'wl_shm', 'wl_seat', 'wl_output', 'xdg_wm_base', 'wl_data_device_manager', 'wl_subcompositor') and ev == 'global':
             globals_seen[iface] = data
-    for want in ('wl_compositor', 'wl_shm', 'wl_seat', 'xdg_wm_base', 'wl_data_device_manager'):
+    for want in ('wl_compositor', 'wl_shm', 'wl_seat', 'xdg_wm_base', 'wl_data_device_manager', 'wl_subcompositor'):
         if want not in globals_seen:
             print(f"MISSING-GLOBAL {want}")
             return 1
@@ -312,6 +312,8 @@ def main():
     c.send(reg, 0, u32(globals_seen['xdg_wm_base'][0]) + wstr('xdg_wm_base') + u32(1) + u32(wm))
     ddm = c.name('wl_data_device_manager')
     c.send(reg, 0, u32(globals_seen['wl_data_device_manager'][0]) + wstr('wl_data_device_manager') + u32(3) + u32(ddm))
+    subc = c.name('wl_subcompositor')
+    c.send(reg, 0, u32(globals_seen['wl_subcompositor'][0]) + wstr('wl_subcompositor') + u32(1) + u32(subc))
     c.pump(0.4)
 
     kb = c.name('wl_keyboard')
@@ -359,6 +361,26 @@ def main():
     run_peer()
     c.pump(0.8)
     print("CLIPBOARD-SECOND-SELECTION-DONE")
+
+    # subsurface: a 40x40 all-red buffer at (210,150) above the scaled frame
+    child = c.name('wl_surface')
+    c.send(comp, 0, u32(child))
+    sub = c.name('wl_subsurface')
+    c.send(subc, 1, u32(sub) + u32(child) + u32(surf))  # get_subsurface
+    c.send(sub, 1, i32(210) + i32(150))                 # set_position
+    pool2 = c.name('wl_shm_pool')
+    # stride 640 = a full source row: 40 px from its red left half, every row
+    c.send(shm, 0, u32(pool2) + i32(640 * 40))          # second pool (same backing file in hook mode)
+    cbuf = c.name('wl_buffer')
+    c.send(pool2, 0, u32(cbuf) + i32(0) + i32(40) + i32(40) + i32(640) + u32(0))
+    c.send(child, 1, u32(cbuf) + i32(0) + i32(0))       # attach
+    c.send(child, 6)                                    # commit
+    c.pump(0.6)
+    print("SUBSURFACE-COMMITTED")
+    c.send(cbuf, 0)
+    c.send(sub, 0)
+    c.send(child, 0)
+    c.pump(0.2)
 
     # destroy the buffer and the surface, then leave
     c.send(buf, 0)

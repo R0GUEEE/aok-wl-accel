@@ -114,6 +114,9 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 @property (nonatomic, weak, nullable) UITouch *primaryTouch;
 @property (nonatomic, strong) UIPanGestureRecognizer *scrollGesture;
 @property (nonatomic, strong) UITapGestureRecognizer *rightClickGesture;
+@property (nonatomic, strong) NSMutableArray<UITouch *> *touchPoints;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *touchPointIds;
+@property (nonatomic) int32_t nextTouchId;
 @end
 
 @implementation AWLView
@@ -145,6 +148,9 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     _pumpsHost = YES;
     _sendsHardwareKeys = YES;
     _showsSoftwareKeyboardOnTap = YES;
+    _touchPoints = [NSMutableArray array];
+    _touchPointIds = [NSMutableArray array];
+    _nextTouchId = 1;
     _needsRedraw = YES;
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     layer.opaque = YES;
@@ -357,11 +363,43 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
     _needsRedraw = NO;
 }
 
+- (void)setSendsTouches:(BOOL)sendsTouches {
+    if (_sendsTouches == sendsTouches) return;
+    _sendsTouches = sendsTouches;
+    BOOL pointerMode = !sendsTouches;
+    _scrollGesture.enabled = pointerMode;
+    _rightClickGesture.enabled = pointerMode;
+    if (!pointerMode) {
+        /* leaving pointer mode: no half-finished click, no stale touch ids */
+        if (self.primaryTouch) {
+            self.primaryTouch = nil;
+            [self.host pointerButton:AWLButtonLeft down:NO];
+        }
+        [_touchPoints removeAllObjects];
+        [_touchPointIds removeAllObjects];
+    } else {
+        if (_touchPoints.count > 0) [self.host touchCancel];
+        [_touchPoints removeAllObjects];
+        [_touchPointIds removeAllObjects];
+    }
+}
+
 /* ---- touch -> pointer ----------------------------------------------------- */
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
     if (!host) {
         [super touchesBegan:touches withEvent:event];
+        return;
+    }
+    if (_sendsTouches) {
+        for (UITouch *t in touches) {
+            if ([self.touchPoints containsObject:t]) continue;
+            int32_t tid = self.nextTouchId++;
+            [self.touchPoints addObject:t];
+            [self.touchPointIds addObject:@(tid)];
+            CGPoint p = [self outputPointForViewPoint:[t locationInView:self]];
+            [host touchDownWithId:tid x:p.x y:p.y];
+        }
         return;
     }
     UITouch *t = touches.anyObject;
@@ -377,6 +415,16 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
+    if (host && _sendsTouches) {
+        for (UITouch *t in touches) {
+            NSUInteger i = [self.touchPoints indexOfObjectIdenticalTo:t];
+            if (i == NSNotFound) continue;
+            int32_t tid = self.touchPointIds[i].intValue;
+            CGPoint p = [self outputPointForViewPoint:[t locationInView:self]];
+            [host touchMoveWithId:tid x:p.x y:p.y];
+        }
+        return;
+    }
     UITouch *t = self.primaryTouch;
     if (!host || !t || ![touches containsObject:t]) {
         [super touchesMoved:touches withEvent:event];
@@ -388,6 +436,17 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
+    if (host && _sendsTouches) {
+        for (UITouch *t in touches) {
+            NSUInteger i = [self.touchPoints indexOfObjectIdenticalTo:t];
+            if (i == NSNotFound) continue;
+            int32_t tid = self.touchPointIds[i].intValue;
+            [host touchUpWithId:tid];
+            [self.touchPoints removeObjectAtIndex:i];
+            [self.touchPointIds removeObjectAtIndex:i];
+        }
+        return;
+    }
     UITouch *t = self.primaryTouch;
     if (!host || !t || ![touches containsObject:t]) {
         [super touchesEnded:touches withEvent:event];
@@ -399,6 +458,12 @@ static uint32_t AWLEvdevForKeyChar(unichar c, BOOL *needsShift) {
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     AWLHost *host = self.host;
+    if (host && _sendsTouches) {
+        [host touchCancel];
+        [self.touchPoints removeAllObjects];
+        [self.touchPointIds removeAllObjects];
+        return;
+    }
     UITouch *t = self.primaryTouch;
     if (host && t && [touches containsObject:t]) {
         self.primaryTouch = nil;

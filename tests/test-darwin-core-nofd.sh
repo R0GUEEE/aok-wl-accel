@@ -107,7 +107,7 @@ ck "server: keymap length > 60000" "$([ "${kmsize:-0}" -gt 60000 ] && echo y || 
 ck "server: frame 1 320x240" "$(hasf 'FRAME 1 320x240' "$S" && echo y || echo n)" y
 ck "server: resized 400x300" "$(hasf 'RESIZED 400 300' "$S" && echo y || echo n)" y
 ck "server: frame 2 400x300" "$(hasf 'FRAME 2 400x300' "$S" && echo y || echo n)" y
-ck "server: done after last client left" "$(hasf 'DONE clients=0 frames=2 injected=1 resized=1' "$S" && echo y || echo n)" y
+ck "server: done after last client left" "$(hasf 'DONE clients=0 frames=3 injected=1 resized=1' "$S" && echo y || echo n)" y
 
 # pixels: the 160x120 buffer scaled to 320x240 by the core
 pix=$(python3 - "$T/frame.1.ppm" "$T/frame.2.ppm" <<'PIXPY'
@@ -125,5 +125,25 @@ PIXPY
 )
 ck "frame pixels: 160x120 buffer scaled to 320x240, red left / green right" "$pix" \
    "320 240 (255, 0, 0) (255, 0, 0) (0, 255, 0) (0, 255, 0) (255, 0, 0) (0, 255, 0) 400 300"
+
+# ---- wl_subcompositor: 40x40 red subsurface at (210,150) over the 400x300 frame
+ck "client: subsurface committed" "$(hasf 'SUBSURFACE-COMMITTED' "$C" && echo y || echo n)" y
+ck "server: frame 3 400x300 (after subsurface commit)" "$(hasf 'FRAME 3 400x300' "$S" && echo y || echo n)" y
+if command -v python3 >/dev/null 2>&1 && [ -s "$T/frame.3.ppm" ]; then
+    subpix=$(python3 - "$T/frame.3.ppm" <<'SUBPY'
+import sys
+d=open(sys.argv[1],'rb').read()
+parts=d.split(b'\n',3)
+w,h=map(int,parts[1].split())
+px=parts[3]
+def at(x,y): return tuple(px[(y*w+x)*3:(y*w+x)*3+3])
+print(w,h,at(5,5),at(205,160),at(215,160),at(245,185),at(255,160),at(300,100),at(215,149),at(215,190))
+SUBPY
+)
+    ck "subsurface pixels: red patch 210..249 x 150..189 over the green half, main untouched around it" "$subpix" \
+       "400 300 (255, 0, 0) (0, 255, 0) (255, 0, 0) (255, 0, 0) (0, 255, 0) (0, 255, 0) (0, 255, 0) (0, 255, 0)"
+else
+    echo "note: python3 missing or frame.3.ppm absent; subsurface pixel check skipped"
+fi
 
 [ "$fail" = 0 ] && echo "all passed" || { echo "$fail failed"; exit 1; }

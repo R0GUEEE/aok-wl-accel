@@ -45,6 +45,7 @@ static const struct awk_global aokwl_globals[] = {
     {4, "wl_output", 2},
     {5, "xdg_wm_base", 2},
     {6, "wl_data_device_manager", 3},
+    {7, "wl_subcompositor", 1},
 };
 
 static int wl_display_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
@@ -163,6 +164,10 @@ static int wl_registry_request(struct awk_client *cl, struct awk_obj *obj, uint3
         if (version > 3) version = 3;
         if (version < 1) version = 1;
         new_obj(cl, id, &awk_wl_data_device_manager_iface, NULL, version);
+        break;
+    }
+    case 7: { /* wl_subcompositor */
+        new_obj(cl, id, &awk_wl_subcompositor_iface, NULL, 1);
         break;
     }
     default:
@@ -383,6 +388,25 @@ static void surface_free_data(struct awk_client *cl, struct awk_obj *obj) {
     struct aokwl_server *s = cl->s;
     obj->data = NULL;
     if (!surf) return;
+    /* detach subsurface roles: as a child, and as a parent of children */
+    if (surf->sub) {
+        struct awk_subsurface *ss = surf->sub;
+        if (ss->parent) {
+            struct awk_subsurface **pp = &ss->parent->children;
+            while (*pp && *pp != ss) pp = &(*pp)->next_sibling;
+            if (*pp) *pp = ss->next_sibling;
+        }
+        ss->parent = NULL;
+        ss->next_sibling = NULL;
+        ss->surface = NULL;
+        surf->sub = NULL;
+    }
+    while (surf->children) {
+        struct awk_subsurface *ss = surf->children;
+        surf->children = ss->next_sibling;
+        ss->next_sibling = NULL;
+        ss->parent = NULL;
+    }
     if (s->kbd_surface == surf) {
         if (s->kbd_client && s->kbd_client->keyboard) {
             awk_ev_begin(s->kbd_client, s->kbd_client->keyboard->id, 2); /* leave */
@@ -425,6 +449,43 @@ static void composite_buffer(struct aokwl_server *s, const struct awk_buffer *b)
             }
         }
     }
+}
+
+/* Copy a subsurface's buffer 1:1 at (ox, oy) in the output, clipped. */
+static void composite_buffer_at(struct aokwl_server *s, const struct awk_buffer *b, int ox, int oy) {
+    if (!b || !b->data) return;
+    const uint32_t *src = (const uint32_t *)b->data;
+    int sstride = b->stride / 4;
+    for (int y = 0; y < b->height; y++) {
+        int dy = oy + y;
+        if (dy < 0 || dy >= s->height) continue;
+        uint32_t *drow = s->pixels + (size_t)dy * (size_t)s->stride;
+        const uint32_t *srow = src + (size_t)y * (size_t)sstride;
+        for (int x = 0; x < b->width; x++) {
+            int dx = ox + x;
+            if (dx < 0 || dx >= s->width) continue;
+            drow[dx] = srow[x];
+        }
+    }
+}
+
+/* Composite a surface tree: the root buffer is scaled to the output, its
+ * subsurfaces are copied 1:1 at their offsets (children first? children are
+ * drawn above the parent's content, in list order). */
+static void composite_tree(struct aokwl_server *s, struct awk_surface *surf, int ox, int oy, int is_root) {
+    if (surf->current) {
+        if (is_root) composite_buffer(s, surf->current);
+        else composite_buffer_at(s, surf->current, ox, oy);
+    }
+    for (struct awk_subsurface *ss = surf->children; ss; ss = ss->next_sibling) {
+        if (ss->surface) composite_tree(s, ss->surface, ox + ss->x, oy + ss->y, 0);
+    }
+}
+
+static struct awk_surface *tree_root(struct awk_surface *surf) {
+    int guard = 0;
+    while (surf->sub && surf->sub->parent && guard++ < 32) surf = surf->sub->parent;
+    return surf;
 }
 
 void awk_send_configure(struct awk_client *cl, struct awk_surface *surf) {
@@ -537,7 +598,7 @@ static void surface_commit(struct awk_client *cl, struct awk_surface *surf) {
         nb->refs++;
         surf->current = nb;
     }
-    composite_buffer(s, nb);
+    composite_tree(s, tree_root(surf), 0, 0, 1);
     s->dirty = true;
     /* wl_buffer.release: we copied the pixels, the client may draw again */
     if (nb->obj) {
@@ -993,49 +1054,54 @@ static void data_device_free_data(struct awk_client *cl, struct awk_obj *obj) {
  * new wl_data_offer with one offer(mime) per type, then selection(offer). The
  * owner of a client source gets selection(NULL) instead (no self-offer); the
  * host source is offered to every client. */
-void awk_selection_broadcast(struct aokwl_server *s) {
-    struct awk_data_source *src = s->selection;
-    for (struct awk_data_device *dev = s->data_devices; dev; dev = dev->next) {
-        struct awk_client *cl = dev->cl;
-        if (cl->dead) continue;
-        if (dev->offer) {
-            struct awk_obj *old = dev->offer;
-            struct awk_data_offer *oof = old->data;
-            if (oof) oof->device = NULL;
-            dev->offer = NULL;
-            destroy_with_data(cl, old); /* delete_id for the old offer */
-        }
-        if (!src || (src != &s->server_clip && src->cl == cl)) {
-            awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(NULL) */
-            awk_ev_u32(cl, 0);
-            awk_ev_end(cl);
-            awk_flush(cl);
-            continue;
-        }
-        struct awk_data_offer *of = calloc(1, sizeof(*of));
-        if (!of) continue;
-        of->cl = cl;
-        of->source = src;
-        of->device = dev;
-        struct awk_obj *oobj = new_server_obj(cl, &awk_wl_data_offer_iface, of);
-        if (!oobj) {
-            free(of);
-            continue;
-        }
-        of->obj = oobj;
-        dev->offer = oobj;
-        awk_ev_begin(cl, dev->obj->id, 0); /* wl_data_device.data_offer(new_id) */
-        awk_ev_u32(cl, oobj->id);
-        awk_ev_end(cl);
-        for (int i = 0; i < src->nmimes; i++) {
-            awk_ev_begin(cl, oobj->id, 0); /* wl_data_offer.offer(mime) */
-            awk_ev_str(cl, src->mimes[i]);
-            awk_ev_end(cl);
-        }
-        awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(offer) */
-        awk_ev_u32(cl, oobj->id);
+/* Send the current selection (or NULL) to one data device. */
+static void selection_offer_to_device(struct aokwl_server *s, struct awk_data_device *dev,
+                                      struct awk_data_source *src) {
+    struct awk_client *cl = dev->cl;
+    if (dev->offer) {
+        struct awk_obj *old = dev->offer;
+        struct awk_data_offer *oof = old->data;
+        if (oof) oof->device = NULL;
+        dev->offer = NULL;
+        destroy_with_data(cl, old); /* delete_id for the old offer */
+    }
+    if (!src || (src != &s->server_clip && src->cl == cl)) {
+        awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(NULL) */
+        awk_ev_u32(cl, 0);
         awk_ev_end(cl);
         awk_flush(cl);
+        return;
+    }
+    struct awk_data_offer *of = calloc(1, sizeof(*of));
+    if (!of) return;
+    of->cl = cl;
+    of->source = src;
+    of->device = dev;
+    struct awk_obj *oobj = new_server_obj(cl, &awk_wl_data_offer_iface, of);
+    if (!oobj) {
+        free(of);
+        return;
+    }
+    of->obj = oobj;
+    dev->offer = oobj;
+    awk_ev_begin(cl, dev->obj->id, 0); /* wl_data_device.data_offer(new_id) */
+    awk_ev_u32(cl, oobj->id);
+    awk_ev_end(cl);
+    for (int i = 0; i < src->nmimes; i++) {
+        awk_ev_begin(cl, oobj->id, 0); /* wl_data_offer.offer(mime) */
+        awk_ev_str(cl, src->mimes[i]);
+        awk_ev_end(cl);
+    }
+    awk_ev_begin(cl, dev->obj->id, 5); /* wl_data_device.selection(offer) */
+    awk_ev_u32(cl, oobj->id);
+    awk_ev_end(cl);
+    awk_flush(cl);
+}
+
+void awk_selection_broadcast(struct aokwl_server *s) {
+    for (struct awk_data_device *dev = s->data_devices; dev; dev = dev->next) {
+        if (dev->cl->dead) continue;
+        selection_offer_to_device(s, dev, s->selection);
     }
 }
 
@@ -1080,6 +1146,9 @@ static int wl_data_device_manager_request(struct awk_client *cl, struct awk_obj 
         struct aokwl_server *s = cl->s;
         dev->next = s->data_devices;
         s->data_devices = dev;
+        /* a new data device learns the current selection straight away */
+        if (s->selection && !(s->selection != &s->server_clip && s->selection->cl == cl))
+            selection_offer_to_device(s, dev, s->selection);
         return 0;
     }
     default:
@@ -1201,6 +1270,141 @@ static int wl_data_offer_request(struct awk_client *cl, struct awk_obj *obj, uin
         return 1;
     case 3: /* finish */
     case 4: /* set_actions */
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+/* ---- wl_subcompositor / wl_subsurface ------------------------------------ */
+static void subsurface_free_data(struct awk_client *cl, struct awk_obj *obj) {
+    (void) cl;
+    struct awk_subsurface *ss = obj->data;
+    obj->data = NULL;
+    if (!ss) return;
+    if (ss->parent) {
+        struct awk_subsurface **pp = &ss->parent->children;
+        while (*pp && *pp != ss) pp = &(*pp)->next_sibling;
+        if (*pp) *pp = ss->next_sibling;
+    }
+    if (ss->surface) {
+        if (ss->surface->sub == ss) ss->surface->sub = NULL;
+    }
+    free(ss);
+}
+
+static void subsurface_unlink(struct awk_subsurface *ss) {
+    if (ss->parent) {
+        struct awk_subsurface **pp = &ss->parent->children;
+        while (*pp && *pp != ss) pp = &(*pp)->next_sibling;
+        if (*pp) *pp = ss->next_sibling;
+    }
+    ss->next_sibling = NULL;
+}
+
+/* Move ss next to sibling in the parent's list: after it (above) or before it (below). */
+static void subsurface_place(struct awk_subsurface *ss, struct awk_subsurface *sib, bool above) {
+    if (!ss->parent || !sib || sib == ss || sib->parent != ss->parent) return;
+    struct awk_surface *parent = ss->parent;
+    subsurface_unlink(ss);
+    struct awk_subsurface **pp = &parent->children;
+    if (above) {
+        while (*pp && *pp != sib) pp = &(*pp)->next_sibling;
+        if (*pp) {
+            ss->next_sibling = sib->next_sibling;
+            sib->next_sibling = ss;
+            return;
+        }
+    } else {
+        while (*pp && *pp != sib) pp = &(*pp)->next_sibling;
+        if (*pp) {
+            ss->next_sibling = *pp;
+            *pp = ss;
+            return;
+        }
+    }
+    /* sibling not found in the list: append */
+    pp = &parent->children;
+    while (*pp) pp = &(*pp)->next_sibling;
+    *pp = ss;
+}
+
+static int wl_subcompositor_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                    struct awk_cursor *c) {
+    switch (opcode) {
+    case 0: /* destroy */
+        destroy_with_data(cl, obj);
+        return 1;
+    case 1: { /* get_subsurface(new_id id, object surface, object parent) */
+        uint32_t id = awk_rd_obj(c);
+        uint32_t sid = awk_rd_obj(c);
+        uint32_t pid = awk_rd_obj(c);
+        struct awk_obj *so = awk_obj_find(cl, sid);
+        struct awk_obj *po = awk_obj_find(cl, pid);
+        if (!so || so->iface != &awk_wl_surface_iface || !so->data) {
+            awk_display_error(cl, obj->id, 0 /* bad_surface */, "wl_subcompositor: not a wl_surface");
+            return 0;
+        }
+        if (!po || po->iface != &awk_wl_surface_iface || !po->data) {
+            awk_display_error(cl, obj->id, 1 /* bad_parent */, "wl_subcompositor: parent is not a wl_surface");
+            return 0;
+        }
+        struct awk_surface *child = so->data;
+        struct awk_surface *parent = po->data;
+        if (child == parent || child->sub || child->xdg_surface) {
+            awk_display_error(cl, obj->id, 0 /* bad_surface */, "wl_subcompositor: surface already has a role");
+            return 0;
+        }
+        struct awk_subsurface *ss = calloc(1, sizeof(*ss));
+        if (!ss) return 0;
+        ss->surface = child;
+        ss->parent = parent;
+        struct awk_obj *o = new_obj(cl, id, &awk_wl_subsurface_iface, ss, 1);
+        if (!o) {
+            free(ss);
+            return 0;
+        }
+        ss->obj = o;
+        child->sub = ss;
+        /* append to the parent's children (top of the stack) */
+        struct awk_subsurface **pp = &parent->children;
+        while (*pp) pp = &(*pp)->next_sibling;
+        *pp = ss;
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+static int wl_subsurface_request(struct awk_client *cl, struct awk_obj *obj, uint32_t opcode,
+                                 struct awk_cursor *c) {
+    struct awk_subsurface *ss = obj->data;
+    switch (opcode) {
+    case 0: /* destroy */
+        destroy_with_data(cl, obj);
+        return 1;
+    case 1: { /* set_position(int x, int y) */
+        int32_t x = awk_rd_i32(c);
+        int32_t y = awk_rd_i32(c);
+        if (ss) {
+            ss->x = x;
+            ss->y = y;
+        }
+        return 0;
+    }
+    case 2: /* place_above(object sibling) */
+    case 3: { /* place_below(object sibling) */
+        uint32_t sib_id = awk_rd_obj(c);
+        struct awk_obj *so = awk_obj_find(cl, sib_id);
+        if (ss && so && so->iface == &awk_wl_surface_iface && so->data) {
+            struct awk_surface *sib_surf = so->data;
+            if (sib_surf->sub) subsurface_place(ss, sib_surf->sub, opcode == 2);
+        }
+        return 0;
+    }
+    case 4: /* set_sync */
+    case 5: /* set_desync */
         return 0;
     default:
         return 0;
@@ -1347,3 +1551,5 @@ const struct awk_iface awk_wl_data_device_manager_iface = {"wl_data_device_manag
 const struct awk_iface awk_wl_data_source_iface = {"wl_data_source", 3, wl_data_source_request, data_source_free_data};
 const struct awk_iface awk_wl_data_device_iface = {"wl_data_device", 3, wl_data_device_request, data_device_free_data};
 const struct awk_iface awk_wl_data_offer_iface = {"wl_data_offer", 3, wl_data_offer_request, data_offer_free_data};
+const struct awk_iface awk_wl_subcompositor_iface = {"wl_subcompositor", 1, wl_subcompositor_request, NULL};
+const struct awk_iface awk_wl_subsurface_iface = {"wl_subsurface", 1, wl_subsurface_request, subsurface_free_data};
